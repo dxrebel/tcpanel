@@ -13,12 +13,13 @@ import (
 
 // Probe is the live state of one tuner, read without tuning it.
 type Probe struct {
-	Adapter int   `json:"adapter"`
-	Free    bool  `json:"free"` // the panel could tune it (no RW owner)
-	Busy    bool  `json:"busy"` // another program (Astra) holds it
-	Signal  bool  `json:"has_signal"`
-	Stats   Stats `json:"stats"`
-	StatsOK bool  `json:"stats_ok"`
+	Adapter int    `json:"adapter"`
+	Name    string `json:"name"` // real model from the tuner, e.g. "TurboSight TBS 6909 DVB-S/S2"
+	Free    bool   `json:"free"` // the panel could tune it (no RW owner)
+	Busy    bool   `json:"busy"` // another program (Astra) holds it
+	Signal  bool   `json:"has_signal"`
+	Stats   Stats  `json:"stats"`
+	StatsOK bool   `json:"stats_ok"`
 }
 
 // probeOne reads one adapter. A read-only open works even while Astra tunes
@@ -28,6 +29,14 @@ func probeOne(n int) Probe {
 	fe := "/dev/dvb/adapter" + strconv.Itoa(n) + "/frontend0"
 	locked := false
 	if f, err := os.OpenFile(fe, os.O_RDONLY|syscall.O_NONBLOCK, 0); err == nil {
+		var info [168]byte
+		if ioctl(int(f.Fd()), feGetInfo, uintptr(unsafe.Pointer(&info[0]))) == nil {
+			i := 0
+			for i < 128 && info[i] != 0 {
+				i++
+			}
+			p.Name = string(info[:i])
+		}
 		var status uint32
 		if ioctl(int(f.Fd()), feReadStatus, uintptr(unsafe.Pointer(&status))) == nil {
 			p.Stats = readStats(int(f.Fd()))

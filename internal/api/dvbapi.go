@@ -131,15 +131,19 @@ func (s *Server) dvbList(w http.ResponseWriter, r *http.Request) {
 	var dv []devView
 	for _, d := range devs {
 		x := devView{Device: d, State: "unknown"}
-		if panel[d.Adapter] {
-			x.State = "panel"
-		} else if p, ok := pr[d.Adapter]; ok {
+		if p, ok := pr[d.Adapter]; ok {
+			if p.Name != "" {
+				x.Name = p.Name // real model from the tuner (TBS 6904 / 6909)
+			}
+			x.Stats, x.StatsOK = p.Stats, p.StatsOK
 			if p.Busy {
 				x.State = "busy"
 			} else if p.Free {
 				x.State = "free"
 			}
-			x.Stats, x.StatsOK = p.Stats, p.StatsOK
+		}
+		if panel[d.Adapter] {
+			x.State = "panel"
 		}
 		dv = append(dv, x)
 	}

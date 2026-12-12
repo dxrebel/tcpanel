@@ -184,3 +184,8 @@ Look: dark theme, green accent (#4ade80), Inter + Space Grotesk fonts, large tou
 - User complaint: DVB scan reused the Input/Split (MPTS) page, mixing the two. Now "Scan channels" on an adapter opens #/dvb/<id>/scan — the tuner's OWN page: Signal card (live S/Q/lock/kbps, polls /api/dvb while scanning), "How to send the channels out" (output default + per-channel override + card + UDP addressing), and the channel list with tick boxes, editable names and Astra-style details (PNR/CAS/VPID/APID). "Add N channels" creates them from dvb://<id>.
 - Split page (#/split) is now only for UDP/HTTP MPTS inputs; its "inputs already in the panel" list hides dvb:// sources. OUTS and detailLines hoisted to module scope (shared).
 - adapter editor Save now goes to the tuner scan page.
+
+## v25 — tuner model + Available/Taken grouping
+- Probe child now reads FE_GET_INFO name (O_RDONLY, already open) -> real model "TurboSight TBS 6904/6909 DVB-S/S2". Device view uses it.
+- Adapter dropdown grouped <optgroup> Available / Taken (do not pick), each option labelled with model + "used by Astra"/"in the panel". select() helper now supports ["group",label,opts].
+- Device table signal column shows S/Q/ber/unc/LOCK.

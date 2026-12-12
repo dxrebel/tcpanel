@@ -49,8 +49,9 @@ function gpuArch(n) {
   if (/30[5-9]0/.test(n)) return "Ampere"; if (/40[6-9]0/.test(n)) return "Ada"; if (/50[6-9]0/.test(n)) return "Blackwell"; return "NVIDIA";
 }
 function select(opts, value, onchange, attrs = {}) {
+  const opt = ([v, l]) => h("option", {value: v, selected: String(v) === String(value)}, l);
   return h("select", Object.assign({onchange: (e) => onchange(e.target.value)}, attrs),
-    opts.map(([v, l]) => h("option", {value: v, selected: String(v) === String(value)}, l)));
+    opts.map((o) => o[0] === "group" ? h("optgroup", {label: o[1]}, o[2].map(opt)) : opt(o)));
 }
 function chips(opts, isOn, onclick) {
   return h("div", {class: "chips"}, opts.map(([v, l]) => h("button", {type: "button", class: "chip" + (isOn(v) ? " on" : ""), onclick: () => onclick(v)}, l)));
@@ -1199,7 +1200,7 @@ async function pageDVB(sub) {
           const sp = a ? ["Panel: " + a.name, "live"] : (stPill[x.state] || stPill.unknown);
           return h("tr", {}, h("td", {class: "mono"}, x.adapter), h("td", {class: "small"}, `${x.name}${x.card ? " · PCI " + x.card : ""}`),
             h("td", {}, h("span", {class: "pill " + sp[1]}, sp[0])),
-            h("td", {class: "small mono"}, x.stats_ok ? `S ${x.stats.signal}% · Q ${x.stats.quality}%${x.stats.lock ? " · lock" : ""}` : "-"),
+            h("td", {class: "small mono"}, x.stats_ok ? `S ${x.stats.signal}% · Q ${x.stats.quality}% · ber ${x.stats.ber} unc ${x.stats.unc}${x.stats.lock ? " · LOCK" : ""}` : "-"),
             h("td", {}, !a && x.state !== "busy" ? h("a", {class: "btn small", href: `#/dvb/new?adapter=${x.adapter}`}, "Add") : null));
         })))));
   }
@@ -1220,7 +1221,16 @@ async function dvbEditor(sub) {
   v.replaceChildren(h("div", {class: "head"}, h("div", {}, h("h1", {}, isNew ? "Add DVB adapter" : "Edit " + a.name), h("div", {class: "mute small"}, "One adapter = one tuner locked to one transponder. Its channels are added with Scan."))),
     h("div", {class: "editor"}, left, h("div", {class: "sticky"}, h("section", {class: "card"}, h("h2", {}, "Test the lock"), result,
       h("div", {class: "actions", style: "justify-content:flex-start"}, h("button", {class: "btn", onclick: test}, "Test lock"))))));
-  const devOpts0 = () => (d.devices || []).map((x) => [x.adapter, `${x.adapter} · ${x.name}${x.card ? " · PCI " + x.card : ""}`]);
+  const devOpts0 = () => {
+    const ds = d.devices || [];
+    const lbl = (x) => `${x.adapter} · ${x.name}${x.card ? " · PCI " + x.card : ""}`;
+    const free = ds.filter((x) => x.state === "free" || x.state === "unknown").map((x) => [x.adapter, lbl(x)]);
+    const taken = ds.filter((x) => x.state === "busy" || x.state === "panel").map((x) => [x.adapter, lbl(x) + (x.state === "panel" ? " · in the panel" : " · used by Astra")]);
+    const groups = [];
+    if (free.length) groups.push(["group", "Available", free]);
+    if (taken.length) groups.push(["group", "Taken (do not pick)", taken]);
+    return groups.length ? groups : ds.map((x) => [x.adapter, lbl(x)]);
+  };
   function draw() {
     left.replaceChildren(
       h("section", {class: "card sect"}, h("h2", {}, "General"),
