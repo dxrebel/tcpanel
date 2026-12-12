@@ -342,11 +342,18 @@ func run(args []string) error {
 		break
 	}
 	log.Print("stopping channels")
-	for _, s := range cfg.Streams {
-		mgr.Stop(s.ID)
+	ls.shutdown() // close listeners first so an update frees the ports at once
+	var wg sync.WaitGroup
+	for _, s := range cfg.Streams { // stop channels in parallel, not one by one
+		wg.Add(1)
+		go func(id int) { defer wg.Done(); mgr.Stop(id) }(s.ID)
 	}
-	ls.shutdown()
-	time.Sleep(2 * time.Second)
+	done := make(chan struct{})
+	go func() { wg.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second): // never block the restart on a stubborn ffmpeg
+	}
 	return nil
 }
 

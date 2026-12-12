@@ -170,3 +170,7 @@ Look: dark theme, green accent (#4ade80), Inter + Space Grotesk fonts, large tou
 - scan.ReadInfo now also reads each program's PMT: video/audio/other PIDs with codec (stream_type + AC-3/teletext/subtitle descriptors), ISO-639 language (desc 0x0A), and CA_system_id list (desc 0x09). PMT rebuilt per section (was appending duplicates). scan.Program gains CAS []string (hex) and PMT *ProgInfo.
 - Split channel rows get a "details" expander showing PNR, free/encrypted/scrambled, CAS: 0x.., VPID, APID+lang — like Astra's scan list.
 - CAM: declined again (incl. "tell me how / link a separate panel to descramble"); not providing the method. Only legitimate tuner + scan + info display built.
+
+## v22 — faster restart/update
+- Shutdown closed channels one by one then slept a fixed 2 s → every update/restart paused that long even with no stuck process. Now: close listeners first (frees ports at once), stop all channels in parallel, wait at most 3 s. Combined with the TimeoutStopSec=20 drop-in, a normal update is a ~2-3 s channel blip.
+- Long outages earlier were the stuck TBS driver processes (dvb_device_open); cleared only by the reboot the user did.
