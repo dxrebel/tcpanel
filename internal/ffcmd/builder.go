@@ -125,10 +125,13 @@ func Build(s model.Stream, p model.Profile, gpu int, sourceIdx int, env Env) (*P
 		a = append(a, "-re")
 	}
 	if gpu >= 0 {
-		a = append(a, "-init_hw_device", fmt.Sprintf("cuda=gpu:%d", gpu),
-			"-hwaccel", "cuda", "-hwaccel_device", "gpu",
-			"-hwaccel_output_format", "cuda", "-extra_hw_frames", "8",
-			"-filter_hw_device", "gpu")
+		a = append(a, "-init_hw_device", fmt.Sprintf("cuda=gpu:%d", gpu), "-filter_hw_device", "gpu")
+		if s.Decoder != "cpu" { // decode on the GPU (NVDEC); "cpu" decodes on the CPU and uploads once
+			// one decoder thread: NVDEC needs no frame threads, and 16 threads
+			// ask for more than its 32 decode surfaces (cuvidCreateDecoder fails)
+			a = append(a, "-threads", "1", "-hwaccel", "cuda", "-hwaccel_device", "gpu",
+				"-hwaccel_output_format", "cuda", "-extra_hw_frames", "4")
+		}
 	}
 	src, inOpts := inputURL(s.Sources[sourceIdx], s.InputNIC)
 	a = append(a, inOpts...)
@@ -345,9 +348,10 @@ func videoGraph(s model.Stream, p model.Profile, gpu int, vSel string, logoIn in
 	thumb bool, plan *Plan, env Env) ([]string, []string, string) {
 
 	onGPU := gpu >= 0
+	cpuDecode := onGPU && s.Decoder == "cpu"
 	var g []string
 	chain := []string{}
-	if p.Deinterlace {
+	if p.Deinterlace && !cpuDecode {
 		if onGPU {
 			chain = append(chain, "yadif_cuda=mode=0:deint=interlaced")
 		} else {
@@ -373,7 +377,14 @@ func videoGraph(s model.Stream, p model.Profile, gpu int, vSel string, logoIn in
 		cpuSteps = append(cpuSteps, fmt.Sprintf("drawtext=fontfile=%s:textfile=%s:reload=1:x=%d:y=%d:fontsize=%d:fontcolor=%s:borderw=2",
 			env.FontFile, txt, t.X, t.Y, fs, col))
 	}
-	if len(cpuSteps) > 0 {
+	if cpuDecode {
+		// frames come from the CPU decoder: CPU-only filters first, then one upload
+		chain = append(chain, cpuSteps...)
+		chain = append(chain, "format=nv12", "hwupload_cuda")
+		if p.Deinterlace {
+			chain = append(chain, "yadif_cuda=mode=0:deint=interlaced")
+		}
+	} else if len(cpuSteps) > 0 {
 		if onGPU {
 			chain = append(chain, "hwdownload", "format=nv12")
 			chain = append(chain, cpuSteps...)

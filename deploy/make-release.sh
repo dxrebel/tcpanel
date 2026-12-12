@@ -6,6 +6,10 @@
 set -euo pipefail
 TAG=${1:?tag like v8}; NOTES=${2:-"tcpanel $TAG"}
 cd "$(dirname "$0")/.."
+# never release while code changes are not committed (v9 went out without its fix)
+if [ -n "$(git status --porcelain -- . ':!VERSION' ':!RELEASE_NOTES.md')" ]; then
+  echo "uncommitted changes: commit them first"; git status --short; exit 1
+fi
 echo "$TAG" > VERSION
 printf '%s\n' "$NOTES" > RELEASE_NOTES.md
 git add VERSION RELEASE_NOTES.md

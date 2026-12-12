@@ -135,9 +135,10 @@ type Stream struct {
 	Mode          Mode      `json:"mode,omitempty"`    // overrides the profile's mode
 	Overlay       *Overlay  `json:"overlay,omitempty"` // channel logo, overrides the profile's`
 	GPU           GPUChoice `json:"gpu"`
-	VideoMap      string    `json:"video_map"`    // v:best, v:0, v:1
-	AudioMap      string    `json:"audio_map"`    // a, a:0, a:1
-	SubtitleMap   string    `json:"subtitle_map"` // s:0?
+	Decoder       string    `json:"decoder,omitempty"` // auto (GPU, falls back to CPU), gpu, cpu
+	VideoMap      string    `json:"video_map"`         // v:best, v:0, v:1
+	AudioMap      string    `json:"audio_map"`         // a, a:0, a:1
+	SubtitleMap   string    `json:"subtitle_map"`      // s:0?
 	ServiceID     int       `json:"service_id"`
 	ServiceType   string    `json:"service_type"` // digital_tv, digital_radio, hevc_digital_hdtv ...
 	ServiceName   string    `json:"service_name"`

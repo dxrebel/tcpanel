@@ -58,6 +58,7 @@ type Status struct {
 	InputInfo  []string `json:"input_info"`
 	OutputInfo []string `json:"output_info"`
 	SourcesUp  []bool   `json:"-"`
+	Decode     string   `json:"decode"` // gpu or cpu (where the video is decoded)
 }
 
 type Manager struct {
@@ -105,6 +106,8 @@ type channel struct {
 	mu      sync.Mutex
 	st      Status
 	logTail []string
+	// cpuDecode is set when GPU decoding failed for this input (decoder "auto")
+	cpuDecode bool
 }
 
 func New(ffmpeg string, env ffcmd.Env, cfg *model.Config, cfgPath string) *Manager {
@@ -192,6 +195,9 @@ func (m *Manager) UpdateConfig(f func(*model.Config) error) error {
 		newEff, _ := next.Effective(*ns)
 		if !sameJSON(c.getStream(), *ns) || !sameJSON(oldEff, newEff) {
 			c.setStream(*ns)
+			c.mu.Lock()
+			c.cpuDecode = false // try the GPU decoder again after an edit
+			c.mu.Unlock()
 			restart = append(restart, id)
 		}
 	}
@@ -399,14 +405,20 @@ func (c *channel) setStream(s model.Stream) {
 	c.mu.Unlock()
 }
 
+// reGPUDecodeFail matches FFmpeg errors that mean NVDEC frames could not be used.
+var reGPUDecodeFail = regexp.MustCompile(`(?i)Impossible to convert between the formats|Error reinitializing filters|hwaccel initialisation returned error|Failed setup for format cuda|No decoder surfaces left|cuvid\w*\(.*(error|fail)|CUDA_ERROR`)
+
+// reKey are lines that usually name the real cause; preferred over generic ones.
+var reKey = regexp.MustCompile(`(?i)cuvidcreatedecoder|cuda_error|failed setup for format|impossible to convert|no such filter|no such file|openencodesession|initializeencoder|not supported|unsupported|connection refused|timed out|404|403|401|server returned|invalid data found|out of memory|driver|could not find codec|decoder.*not found|unable to|failed to`)
+
 var reProblem = regexp.MustCompile(`(?i)error|invalid|failed|cannot|could not|unable|no such|not found|unsupported|refused|denied|timed out|404|403|out of memory|driver`)
 
 // lastProblem gives the most telling FFmpeg line from the end of the log.
 func (c *channel) lastProblem() string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	var hits []string
-	for i := len(c.logTail) - 1; i >= 0 && i >= len(c.logTail)-40; i-- {
+	var hits, keys []string
+	for i := len(c.logTail) - 1; i >= 0 && i >= len(c.logTail)-60; i-- {
 		l := c.logTail[i]
 		if len(l) > 9 {
 			l = l[9:] // drop "15:04:05 "
@@ -414,14 +426,30 @@ func (c *channel) lastProblem() string {
 		if strings.HasPrefix(l, "started pid") || strings.HasPrefix(l, "stopped:") || strings.Contains(l, "Conversion failed") || strings.HasPrefix(l, "Exiting normally") {
 			continue
 		}
-		if reProblem.MatchString(l) {
+		if reKey.MatchString(l) && len(keys) < 2 {
+			keys = append([]string{l}, keys...)
+		}
+		if reProblem.MatchString(l) && len(hits) < 3 {
 			hits = append([]string{l}, hits...)
-			if len(hits) == 3 {
-				break
-			}
 		}
 	}
-	return strings.Join(hits, " | ")
+	// the telling line(s) first, then the last generic ones
+	out := keys
+	for _, h := range hits {
+		if len(out) >= 3 {
+			break
+		}
+		dup := false
+		for _, k := range out {
+			if k == h {
+				dup = true
+			}
+		}
+		if !dup {
+			out = append(out, h)
+		}
+	}
+	return strings.Join(out, " | ")
 }
 
 func (c *channel) addLog(line string) {
@@ -443,6 +471,11 @@ func (m *Manager) loop(ctx context.Context, c *channel) {
 			return
 		}
 		stream := c.getStream()
+		c.mu.Lock()
+		if c.cpuDecode && (stream.Decoder == "" || stream.Decoder == "auto") {
+			stream.Decoder = "cpu"
+		}
+		c.mu.Unlock()
 		p, err := m.Config().Effective(stream)
 		var plan *ffcmd.Plan
 		if err == nil {
@@ -472,6 +505,16 @@ func (m *Manager) loop(ctx context.Context, c *channel) {
 			continue
 		}
 		c.addLog("stopped: " + reason)
+		if d := c.getStream().Decoder; (d == "" || d == "auto") && reGPUDecodeFail.MatchString(reason) {
+			c.mu.Lock()
+			first := !c.cpuDecode
+			c.cpuDecode = true
+			c.mu.Unlock()
+			if first {
+				m.Event(true, "%s: GPU decoding does not work for this input, switching to CPU decode + GPU encode", c.getStream().Name)
+				fails = 0
+			}
+		}
 		if reason != "manual restart" {
 			m.Event(true, "%s: %s, restarting by itself", c.getStream().Name, reason)
 		}
@@ -525,8 +568,15 @@ func (m *Manager) runOnce(ctx context.Context, c *channel, plan *ffcmd.Plan, src
 	if err := cmd.Start(); err != nil {
 		return "start failed: " + err.Error()
 	}
+	decode := "cpu"
+	for _, a := range plan.Args {
+		if a == "-hwaccel" {
+			decode = "gpu"
+		}
+	}
 	c.set(func(s *Status) {
 		s.State, s.GPU, s.Source, s.PID, s.Since = Running, plan.GPU, src, cmd.Process.Pid, time.Now()
+		s.Decode = decode
 		s.InputInfo, s.OutputInfo, s.CPU, s.InKbps, s.OutKbps, s.Errors = nil, nil, 0, 0, 0, 0
 	})
 	c.addLog("started pid " + strconv.Itoa(cmd.Process.Pid))
@@ -537,7 +587,9 @@ func (m *Manager) runOnce(ctx context.Context, c *channel, plan *ffcmd.Plan, src
 	var errMu sync.Mutex
 	var errTimes []time.Time
 
+	stderrDone := make(chan struct{})
 	go func() { // stderr: warnings and errors
+		defer close(stderrDone)
 		sc := bufio.NewScanner(stderr)
 		for sc.Scan() {
 			line := sc.Text()
@@ -577,6 +629,10 @@ func (m *Manager) runOnce(ctx context.Context, c *channel, plan *ffcmd.Plan, src
 	go func() { done <- cmd.Wait() }()
 	select {
 	case err := <-done:
+		select { // let the last stderr lines reach the log first
+		case <-stderrDone:
+		case <-time.After(2 * time.Second):
+		}
 		why := c.lastProblem()
 		if err != nil {
 			if why != "" {

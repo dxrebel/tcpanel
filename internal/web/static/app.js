@@ -239,7 +239,7 @@ function details(st, s, p, D) {
     ...(st.input_info || []).map((x) => ln(x)),
     run && !(st.input_info || []).length ? ln(h("span", {class: "mute"}, "Reading input details...")) : null,
   ];
-  const gpuLine = st.gpu >= 0 && run ? `GPU ${st.gpu} Usage: DEC ${st.gpu_dec}%  SM ${st.gpu_sm}%  ENC ${st.gpu_enc}%` : `GPU Usage: ${["copy", "audio"].includes(p.mode) ? "not needed (copy)" : run ? "none, runs on CPU" : "-"}`;
+  const gpuLine = st.gpu >= 0 && run ? `GPU ${st.gpu} Usage: DEC ${st.gpu_dec}%  SM ${st.gpu_sm}%  ENC ${st.gpu_enc}%   (decode on ${st.decode === "gpu" ? "GPU" : "CPU"})` : `GPU Usage: ${["copy", "audio"].includes(p.mode) ? "not needed (copy)" : run ? "none, runs on CPU" : "-"}`;
   const right = [
     ln(gpuLine), ln(`Graphics Memory Usage: ${run ? st.gpu_mem_mb : 0} MiB`), ln(`Output traffic: ${run ? kbps(st.out_kbps) : "-"}`), h("div", {class: "gap"}),
     ...outputURLs(s, D).map(([label, u]) => ln(`${label}: `, h("span", {class: "url"}, u), u ? copyBtn(u) : null)),
@@ -495,6 +495,8 @@ function advanced(ed, c, changed, redraw) {
           field("Volume", num(P.audio_volume || 1, ch((x) => P.audio_volume = x), {step: 0.1, min: 0, max: 5})))]
         : h("div", {class: "small mute"}, "Video and audio details come from the chosen profile."),
       h("h3", {}, "Input"),
+      h("div", {class: "grid2"}, field("Decoder", select([["auto", "Auto: GPU, switch to CPU if this input fails (recommended)"], ["gpu", "GPU only (NVDEC)"], ["cpu", "CPU decode, GPU encode"]], ed.decoder || "auto", ch((x) => ed.decoder = x)),
+        "Some IPTV/FTA inputs break GPU decoding (\"Impossible to convert between the formats\"). CPU decode then uploads each frame once; scaling and encoding stay on the GPU.")),
       h("div", {class: "checks"}, flags.map((f) => h("label", {}, h("input", {type: "checkbox", checked: (ed.format_flags || []).includes(f), onchange: (e) => {
         ed.format_flags = (ed.format_flags || []).filter((x) => x !== f); if (e.target.checked) ed.format_flags.push(f); changed(); }}), "+" + f)),
         h("label", {}, h("input", {type: "checkbox", checked: ed.rate_emulation, onchange: (e) => { ed.rate_emulation = e.target.checked; changed(); }}), "Rate emulation (-re, for files)")),

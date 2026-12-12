@@ -484,7 +484,11 @@ func steps(p model.Profile, s model.Stream, plan *ffcmd.Plan) []step {
 	out := []step{{Text: "Read the input"}}
 	switch p.Mode {
 	case model.ModeTranscode, model.ModeLogo:
-		out = append(out, step{"Decode video", on})
+		if on == "GPU" && s.Decoder == "cpu" {
+			out = append(out, step{"Decode video", "CPU"}, step{"Upload to the GPU", "GPU"})
+		} else {
+			out = append(out, step{"Decode video", on})
+		}
 		if p.Deinterlace {
 			out = append(out, step{"Deinterlace", on})
 		}
