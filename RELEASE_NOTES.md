@@ -1,1 +1,1 @@
-Version numbering is now 1.xx. Tuner list shows the card model (TBS 6904/6909) read from the system, without opening the tuner.
+DVB scan now waits for the tuner to lock and data to flow before reading, so channels actually appear. The tuner page shows the channels you selected before you save them.
