@@ -135,3 +135,9 @@ Look: dark theme, green accent (#4ade80), Inter + Space Grotesk fonts, large tou
 - Split: "Output for the new channels" default (UDP / HTTP-TS / HLS / HTTP-TS + HLS) plus a per-channel Output select; UDP addresses are numbered only over UDP rows; UDP address/card fields hide when no row uses UDP.
 - Split: tick boxes (header = select all, "Select live", "Select none") instead of On/Off toggles; editable channel name per row.
 - Scan: channel names/provider read from the DVB SDT (internal/scan/sdt.go, PID 0x11, table 0x42, descriptor 0x48) when ffprobe gives none. Works for file, http and udp (multicast/unicast, RTP stripped).
+
+## v16
+- Fix: channels split from one *unicast* UDP input kept restarting. Linux gives each unicast packet to only one of the sockets bound with SO_REUSEADDR (the newest), so every FFmpeg starved the others, hit the 15 s timeout and restarted (reproduced: v15 restarts 5, in 0, speed 0.61x).
+- New internal/udprelay: one reader per UDP/RTP input (host:port|card), copies packets to each channel over 127.0.0.1 (own port per channel, RTP header stripped). Supervisor sets Env.UDPIn per stream, Detach when the channel loop ends. Scan also reads through it (temporary negative id), so scanning doesn't steal packets from running channels.
+- UDP input bitrate now shown (measured by the relay).
+- Still true: if another program (XUI, Astra) binds the same unicast port, it can steal packets; use multicast then.

@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"tcpanel/internal/udprelay"
 	"time"
 
 	"tcpanel/internal/ffcmd"
@@ -78,6 +79,7 @@ type Manager struct {
 	warned  map[int]bool // streams already warned about skipped overlay text
 	// on-demand and schedules
 	ViewerCount func(id int) int // set by the API: current HTTP-TS viewers
+	Relay       *udprelay.Relay  // one reader per UDP input, shared by channels
 	lastView    map[int]time.Time
 	sleeping    map[int]bool
 }
@@ -120,7 +122,7 @@ type channel struct {
 }
 
 func New(ffmpeg string, env ffcmd.Env, cfg *model.Config, cfgPath string) *Manager {
-	m := &Manager{FFmpeg: ffmpeg, Env: env, cfg: cfg, cfgPath: cfgPath, chans: map[int]*channel{}}
+	m := &Manager{FFmpeg: ffmpeg, Env: env, cfg: cfg, cfgPath: cfgPath, chans: map[int]*channel{}, Relay: udprelay.New()}
 	go m.sampleLoop()
 	go m.scheduleLoop()
 	return m
@@ -158,6 +160,7 @@ func (m *Manager) sampleLoop() {
 			}
 			cur := procSample{now, ticks, rc, wc}
 			g := gp[pid]
+			relayKbps := m.Relay.Kbps(c.getStream().ID)
 			c.mu.Lock()
 			if p, ok := last[pid]; ok {
 				dt := now.Sub(p.t).Seconds()
@@ -168,6 +171,9 @@ func (m *Manager) sampleLoop() {
 					}
 					c.st.OutKbps = float64(wc-p.wchar) * 8 / dt / 1000
 				}
+			}
+			if k := relayKbps; k > 0 {
+				c.st.InKbps = k // UDP input: measured by the shared reader
 			}
 			c.st.MemMB = float64(rss) / 1048576
 			c.st.GPUDec, c.st.GPUSM, c.st.GPUEnc, c.st.GPUMemMB = g.Dec, g.SM, g.Enc, g.FB
@@ -552,6 +558,10 @@ func (c *channel) addLog(line string) {
 }
 
 func (m *Manager) loop(ctx context.Context, c *channel) {
+	id := c.getStream().ID
+	defer m.Relay.Detach(id)
+	env := m.Env
+	env.UDPIn = func(u, nic string) (string, error) { return m.Relay.Attach(id, u, nic, 15) }
 	backoff := time.Second
 	src := 0
 	fails := 0
@@ -576,7 +586,7 @@ func (m *Manager) loop(ctx context.Context, c *channel) {
 			if src >= len(stream.Sources) {
 				src = 0
 			}
-			plan, err = ffcmd.Build(stream, p, gpu, src, m.Env)
+			plan, err = ffcmd.Build(stream, p, gpu, src, env)
 		}
 		if err != nil {
 			m.Event(true, "%s: config error: %v", stream.Name, err)

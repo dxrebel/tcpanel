@@ -26,6 +26,9 @@ type Env struct {
 	WorkDir    string // e.g. /var/lib/tcpanel (HLS, DASH, MSS, JPEG land here)
 	FontFile   string // used by overlay text
 	HTTPTSBase int    // first local UDP port for HTTP-TS fan-out (default 30000)
+	// UDPIn, when set, turns a resolved UDP input (udp://@host:port?...) and
+	// card IP into a local relay URL, so many channels can share one input.
+	UDPIn func(resolved, nicIP string) (string, error)
 }
 
 // Plan is what the supervisor needs to start one channel.
@@ -133,7 +136,7 @@ func Build(s model.Stream, p model.Profile, gpu int, sourceIdx int, env Env) (*P
 				"-hwaccel_output_format", "cuda", "-extra_hw_frames", "4")
 		}
 	}
-	src, inOpts, err := inputURL(s.Sources[sourceIdx], s.InputNIC, s.InputOpts)
+	src, inOpts, err := inputURL(s.Sources[sourceIdx], s.InputNIC, s.InputOpts, env.UDPIn)
 	if err != nil {
 		return nil, err
 	}
@@ -306,14 +309,19 @@ func specFor(program int, m string) string {
 	return "0:" + m
 }
 
-func inputURL(src, nic string, io *model.InputOptions) (string, []string, error) {
+func inputURL(src, nic string, io *model.InputOptions, udpIn func(string, string) (string, error)) (string, []string, error) {
 	var opts []string
 	low := strings.ToLower(src)
 	switch {
 	case strings.HasPrefix(low, "udp://"), strings.HasPrefix(low, "rtp://"):
-		u, _, err := ResolveUDP(src, nic, 15) // no packets for 15 s = FFmpeg stops with a clear error
+		u, nicIP, err := ResolveUDP(src, nic, 15) // no packets for 15 s = FFmpeg stops with a clear error
 		if err != nil {
 			return "", nil, err
+		}
+		if udpIn != nil {
+			if u, err = udpIn(u, nicIP); err != nil {
+				return "", nil, err
+			}
 		}
 		src = u
 		opts = append(opts, "-analyzeduration", "3000000", "-probesize", "5000000")

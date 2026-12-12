@@ -655,7 +655,16 @@ func (s *Server) scanInput(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, err.Error(), 400)
 			return
 		}
-		u, q.NIC = ru, nicIP
+		// read through the shared reader, so a scan does not steal packets
+		// from running channels on the same unicast port (and vice versa)
+		tmp := -int(time.Now().UnixNano()%1000000000) - 1
+		lu, err := s.Mgr.Relay.Attach(tmp, ru, nicIP, 10)
+		if err != nil {
+			http.Error(w, err.Error(), 400)
+			return
+		}
+		defer s.Mgr.Relay.Detach(tmp)
+		u, q.NIC = lu, ""
 	}
 	if q.Seconds <= 0 || q.Seconds > 15 {
 		q.Seconds = 5
