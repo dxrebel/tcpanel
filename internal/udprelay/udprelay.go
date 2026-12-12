@@ -56,7 +56,12 @@ func (r *Relay) Attach(id int, src, nicIP string, timeoutSec int) (string, error
 	if err != nil {
 		return "", err
 	}
-	key := net.JoinHostPort(host, port) + "|" + nicIP
+	key := net.JoinHostPort(host, port)
+	if ip := net.ParseIP(host); ip != nil && ip.IsMulticast() {
+		key += "|" + nicIP // the card matters only for multicast joins
+	} else {
+		nicIP = "" // unicast: one socket per port, whatever card was named
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if u, ok := r.users[id]; ok && u.key != key {

@@ -276,14 +276,29 @@ function copyBtn(text) {
     toast("Copied");
   }}, "⧉");
 }
+// streamBase: viewer address of a channel; nic = card IP the output is tied to
+function streamBase(id, nic, listen) {
+  const [host0, port] = (listen || (typeof CFG !== "undefined" && CFG && CFG.stream_listen) || "").split(/:(?=\d+$)/);
+  const host = nic || (!host0 || host0 === "0.0.0.0" || host0 === "127.0.0.1" ? location.hostname : host0);
+  return `http://${host}${port && port !== "80" ? ":" + port : ""}/stream/${id}`;
+}
+// sourceKey mirrors the server: for UDP/RTP only address:port count
+function sourceKey(src) {
+  let u = String(src || "").trim().toLowerCase();
+  if (!u.includes("://") && /^[\d.]+:\d+$/.test(u)) u = "udp://" + u;
+  const m = u.match(/^(udp|rtp):\/\/([^?]*)/);
+  if (!m) return u;
+  let rest = m[2]; const at = rest.indexOf("@"); if (at >= 0) rest = rest.slice(at + 1);
+  return "udp://" + rest;
+}
 function outputURLs(s, D) {
-  const [host0, port] = (D.stream_listen || "").split(/:(?=\d+$)/);
-  const host = !host0 || host0 === "0.0.0.0" || host0 === "127.0.0.1" ? location.hostname : host0;
-  const base = `http://${host}${port && port !== "80" ? ":" + port : ""}/stream/${s.id}`;
+  const httpOut = (s.outputs || []).find((o) => ["http_ts", "hls", "hls_fmp4", "dash", "mss", "jpeg"].includes(o.type));
+  let base = streamBase(s.id, httpOut && httpOut.nic, D.stream_listen);
   const p = effective(s); const vids = (p.video || []);
   const vname = (o) => (["transcode", "transcode_logo"].includes(p.mode) && vids.length > 1 ? (o.variant < 0 ? " (all variants)" : ` (${vids[o.variant]?.height}p)`) : "");
   const list = [];
   for (const o of s.outputs || []) {
+    base = streamBase(s.id, o.nic && o.type !== "udp" ? o.nic : (httpOut && httpOut.nic), D.stream_listen);
     if (o.type === "hls") list.push(["HLS" + vname(o), base + "/index.m3u8"]);
     else if (o.type === "hls_fmp4") list.push(["HLS fMP4" + vname(o), base + "/fmp4/index.m3u8"]);
     else if (o.type === "dash") list.push(["DASH" + vname(o), base + "/dash/manifest.mpd"]);
@@ -614,9 +629,11 @@ async function pageEditor(idStr) {
     sections.push(h("section", {class: "card sect"}, h("h2", {}, "Where does it go?"),
       ed.outputs.length ? ed.outputs.map((o, i) => h("div", {class: "outrow"},
         field("Format", select(OUT_TYPES, o.type, (x) => { o.type = x; if (!NEEDS_URL[x]) delete o.url; draw(); schedulePreview(); })),
-        NEEDS_URL[o.type] ? field("Address", txt(o.url, (x) => { o.url = x; schedulePreview(); }, {placeholder: NEEDS_URL[o.type], class: "mono"})) : h("label", {}, "Address", h("div", {class: "small mute", style: "padding:12px 0"}, outHint(o.type, ed.id))),
+        NEEDS_URL[o.type] ? field("Address", txt(o.url, (x) => { o.url = x; schedulePreview(); }, {placeholder: NEEDS_URL[o.type], class: "mono"})) : h("label", {}, "Address", h("div", {class: "small mono", style: "padding:12px 0;color:var(--soft);word-break:break-all"}, outHint(o.type, ed.id, o.nic))),
         o.type === "jpeg" || o.type === "icecast" ? h("div") : field("Variant", select([...(["hls", "hls_fmp4", "dash", "mss", "http_ts"].includes(o.type) && nvar > 1 ? [[-1, "All (ABR)"]] : []), ...varLabels.map((l, k) => [k, l])], o.variant ?? 0, (x) => { o.variant = Number(x); schedulePreview(); })),
-        o.type === "udp" ? field("Send out through card", select(cardOpts("Default route"), o.nic, (x) => { o.nic = x; schedulePreview(); })) : h("div"),
+        o.type === "udp" ? field("Send out through card", select(cardOpts("Default route"), o.nic, (x) => { o.nic = x; schedulePreview(); }))
+          : SERVED.includes(o.type) ? field("Viewers come in through card", select(cardOpts("All cards"), o.nic, (x) => { o.nic = x; draw(); }), o.nic ? "Only this card's IP answers (and 127.0.0.1 on this server)." : null)
+          : h("div"),
         h("button", {type: "button", class: "btn small danger", title: "Remove", onclick: () => { ed.outputs.splice(i, 1); draw(); schedulePreview(); }}, "✕"))) : h("div", {class: "mute"}, "No outputs yet."),
       h("div", {class: "chips"}, [["udp", "+ UDP / multicast"], ["hls", "+ HLS"], ["http_ts", "+ HTTP-TS"], ["srt", "+ SRT"], ["dash", "+ DASH"], ["rtmp", "+ RTMP"], ["jpeg", "+ JPEG preview"], ["more", "+ Other..."]].map(([t, l]) =>
         h("button", {type: "button", class: "chip", onclick: () => { ed.outputs.push({type: t === "more" ? "rtsp" : t, variant: ["hls", "dash", "http_ts"].includes(t) && nvar > 1 ? -1 : 0, ...(t === "jpeg" ? {seconds: 10} : {})}); draw(); schedulePreview(); }}, l)))));
@@ -657,11 +674,12 @@ async function pageEditor(idStr) {
   }
   draw(); preview();
 }
-function outHint(type, id) {
-  const sid = id || "<id>";
-  return {http_ts: `http://this-server/stream/${sid}/index.ts`, hls: `http://this-server/stream/${sid}/index.m3u8`, hls_fmp4: `/stream/${sid}/fmp4/index.m3u8`, dash: `/stream/${sid}/dash/manifest.mpd`,
-    mss: `/stream/${sid}/mss/Manifest`, jpeg: `/stream/${sid}/preview.jpg`, file: "1-hour files in /var/lib/tcpanel/rec"}[type] || "";
+function outHint(type, id, nic) {
+  const b = streamBase(id || "<id>", nic);
+  return {http_ts: `${b}/index.ts`, hls: `${b}/index.m3u8`, hls_fmp4: `${b}/fmp4/index.m3u8`, dash: `${b}/dash/manifest.mpd`,
+    mss: `${b}/mss/Manifest`, jpeg: `${b}/preview.jpg`, file: "1-hour files in /var/lib/tcpanel/rec"}[type] || "";
 }
+const SERVED = ["http_ts", "hls", "hls_fmp4", "dash", "mss", "jpeg"];
 
 function advanced(ed, c, changed, redraw, forStream = false) {
   const P = c || null; // profile-level fields only for custom settings
@@ -812,12 +830,32 @@ async function pageSplit(params) {
   const outOf = (p) => rowOut[p.program] || st.out;
   const nameOf = (p) => (rowName[p.program] ?? (p.name || `Program ${p.program}`));
   const usesUDP = () => !res || res.programs.some((p) => sel.has(p.program) && outOf(p) === "udp");
+  // channels already in the panel: same input + program, or same name
+  const existing = (p) => {
+    const key = sourceKey(st.url);
+    let s = CFG.streams.find((x) => (x.sources || []).some((u) => sourceKey(u) === key) && x.program === p.program);
+    if (s) return {s, why: "same input and program"};
+    const nm = (st.prefix + nameOf(p)).trim().toLowerCase();
+    s = CFG.streams.find((x) => (x.name || "").trim().toLowerCase() === nm);
+    return s ? {s, why: "same name"} : null;
+  };
+  // inputs already used by channels, grouped by address
+  const inputs = (() => {
+    const m = new Map();
+    for (const s of CFG.streams) for (const u of (s.sources || []).slice(0, 1)) {
+      if (!u) continue; const k = sourceKey(u);
+      if (!m.has(k)) m.set(k, {url: u, nic: s.input_nic || "", chans: []});
+      m.get(k).chans.push(s);
+    }
+    return [...m.values()].sort((a, b) => b.chans.length - a.chans.length);
+  })();
+  const saved = h("section", {class: "card"});
   const scanMsg = h("span", {class: "mute"});
   const cards = (CFG.cards || []).filter((c) => c.ipv4);
   const cardOpts = (empty) => [["", empty], ...cards.map((c) => [c.ipv4, `${c.name} · ${c.ipv4}${c.label ? " · " + c.label : ""}`])];
   const v = $("view"); const top = h("section", {class: "card sect"}), list = h("section", {class: "card"}), foot = h("div", {class: "actions"});
   v.replaceChildren(h("div", {class: "head"}, h("div", {}, h("h1", {}, "Split one stream into channels"), h("div", {class: "mute small"}, "Scan a multicast with many channels (MPTS), pick the ones you want, and the panel makes one channel each."))),
-    h("div", {class: "editor"}, h("div", {class: "col"}, top, list, foot),
+    h("div", {class: "editor"}, h("div", {class: "col"}, saved, top, list, foot),
       h("div", {class: "sticky"}, h("section", {class: "card"}, h("h2", {}, "How the split works"), h("ol", {style: "margin:0;padding-left:20px;display:flex;flex-direction:column;gap:10px;color:var(--soft)"},
         h("li", {}, "The panel reads the input for a few seconds and lists every channel (program) inside it."),
         h("li", {}, "Each new channel takes only its own program, with its own video, audio and subtitles."),
@@ -830,6 +868,21 @@ async function pageSplit(params) {
       if (st.step === "ip") { const p = ip.split(".").map(Number); let n = ((p[0] << 24) >>> 0) + (p[1] << 16) + (p[2] << 8) + p[3] + i; return `udp://${[n >>> 24, (n >> 16) & 255, (n >> 8) & 255, n & 255].join(".")}:${port}`; }
       return `udp://${ip}:${port + i}`;
     } catch { return "?"; }
+  }
+  function drawSaved() {
+    if (!inputs.length) { saved.style.display = "none"; return; }
+    const cur = sourceKey(st.url);
+    saved.replaceChildren(h("h2", {}, `Inputs already in the panel (${inputs.length})`),
+      h("div", {class: "small mute", style: "margin:-6px 0 12px"}, "Rescan an input to add the channels that are still missing. Channels already added are marked and skipped."),
+      h("div", {class: "tablewrap"}, h("table", {class: "t"}, h("thead", {}, h("tr", {}, ["Input", "Read from card", "Channels", ""].map((x) => h("th", {}, x)))),
+        h("tbody", {}, inputs.map((g) => h("tr", {class: sourceKey(g.url) === cur ? "sel" : ""},
+          h("td", {class: "mono small", style: "word-break:break-all"}, g.url),
+          h("td", {class: "small"}, g.nic || ((g.url.match(/:\/\/([a-z][\w.-]*)@/i) || [])[1]) || "-"),
+          h("td", {}, h("details", {}, h("summary", {class: "small"}, `${g.chans.length} channel${g.chans.length > 1 ? "s" : ""}`),
+            h("div", {style: "display:flex;flex-direction:column;gap:4px;margin-top:6px"}, g.chans.map((c) => h("a", {class: "small", href: `#/stream/${c.id}`}, `#${c.id} · ${c.name}${c.program ? " (program " + c.program + ")" : ""}`))))),
+          h("td", {}, h("div", {class: "row", style: "gap:6px;justify-content:flex-end"},
+            h("button", {class: "btn small primary", disabled: scanning, onclick: () => { st.url = g.url; st.nic = g.nic; drawSaved(); drawTop(); doScan(); }}, "Rescan"),
+            h("a", {class: "btn small", href: `#/stream/${g.chans[0].id}`}, "Edit")))))))));
   }
   function drawTop() {
     top.replaceChildren(h("h2", {}, "Input"),
@@ -850,22 +903,26 @@ async function pageSplit(params) {
       !usesUDP() ? null : h("div", {class: "grid2"}, field("First output address (UDP unicast or multicast)", txt(st.first, (x) => { st.first = x; drawList(); }, {class: "mono"})),
         field("Address for the next channels", chips([["port", "Port +1 each"], ["ip", "IP +1 each"]], (k) => st.step === k, (k) => { st.step = k; drawTop(); drawList(); }),
           st.step === "port" ? "Same IP for all, the port goes up by one for every channel." : "Same port for all, the last number of the IP goes up by one.")),
-      !usesUDP() ? null : h("div", {class: "grid2"}, field("Send out through card", select(cardOpts("Default route"), st.outNic, (x) => st.outNic = x)), h("label", {}, "Protection", h("a", {href: "#/network", style: "padding-top:12px"}, "Network cards and protection"))));
+      h("div", {class: "grid2"}, field(usesUDP() ? "Output card (UDP goes out through it; HTTP viewers come in through it)" : "Viewers come in through card", select(cardOpts(usesUDP() ? "Default route / all cards" : "All cards"), st.outNic, (x) => { st.outNic = x; drawList(); }),
+          st.outNic ? `HTTP links use ${st.outNic}; only that card answers.` : null),
+        h("label", {}, "Protection", h("a", {href: "#/network", style: "padding-top:12px"}, "Network cards and protection"))));
   }
   function drawList() {
     if (!res) { list.replaceChildren(h("h2", {}, "Channels found"), h("div", {class: "mute"}, "Scan an input to see its channels.")); foot.replaceChildren(); return; }
     const udpOrder = res.programs.filter((p) => sel.has(p.program) && outOf(p) === "udp").map((p) => p.program);
     const allOn = res.programs.length > 0 && res.programs.every((p) => sel.has(p.program));
     const addr = (p) => {
-      const o = outOf(p), base = `http://${location.hostname}/stream/<new id>`;
+      const o = outOf(p), base = streamBase("<new id>", st.outNic);
       if (o === "udp") return outAddr(udpOrder.indexOf(p.program));
       if (o === "http_ts") return base + "/index.ts";
       if (o === "hls") return base + "/index.m3u8";
       return base + "/index.ts + .m3u8";
     };
+    const exc = new Map(res.programs.map((p) => [p.program, existing(p)]));
+    const ex = (p) => exc.get(p.program);
     const tick = (checked, on, title) => h("input", {type: "checkbox", checked, title, onchange: (e) => on(e.target.checked)});
     list.replaceChildren(h("div", {class: "head", style: "margin-bottom:16px"}, h("div", {}, h("h2", {}, `Channels found (${res.programs.length})`), h("div", {class: "small", style: "color:#86efac;margin-top:4px"}, scanSummary(res))),
-      h("div", {class: "row", style: "gap:8px"}, h("button", {class: "btn", onclick: () => { res.programs.filter((p) => p.live).forEach((p) => sel.add(p.program)); drawTop(); drawList(); }}, "Select live"),
+      h("div", {class: "row", style: "gap:8px"}, h("button", {class: "btn", onclick: () => { res.programs.filter((p) => p.live && !ex(p)).forEach((p) => sel.add(p.program)); drawTop(); drawList(); }}, "Select live (new only)"),
         h("button", {class: "btn", onclick: () => { sel.clear(); drawTop(); drawList(); }}, "Select none"))),
       h("div", {class: "tablewrap"}, h("table", {class: "t", style: "min-width:1150px"}, h("thead", {}, h("tr", {},
         h("th", {}, tick(allOn, (v) => { res.programs.forEach((p) => (v ? sel.add(p.program) : sel.delete(p.program))); drawTop(); drawList(); }, "Select all")),
@@ -873,7 +930,7 @@ async function pageSplit(params) {
         h("tbody", {}, res.programs.map((p) => { const on = sel.has(p.program);
           return h("tr", {class: on ? "" : "dim"},
             h("td", {}, tick(on, (v) => { v ? sel.add(p.program) : sel.delete(p.program); drawTop(); drawList(); })),
-            h("td", {}, livePill(p)),
+            h("td", {}, livePill(p), ex(p) ? h("div", {style: "margin-top:6px"}, h("a", {class: "pill warn", href: `#/stream/${ex(p).s.id}`, title: ex(p).why}, `Already added · #${ex(p).s.id}`)) : null),
             h("td", {style: "min-width:200px"}, txt(nameOf(p), (x) => { rowName[p.program] = x; }, {placeholder: `Program ${p.program}`}),
               p.provider ? h("div", {class: "sub"}, p.provider) : null),
             h("td", {class: "mono small"}, p.program), h("td", {}, p.video), h("td", {}, p.audio),
@@ -881,7 +938,8 @@ async function pageSplit(params) {
             h("td", {style: "min-width:190px"}, select(OUTS, outOf(p), (x) => { rowOut[p.program] = x; drawTop(); drawList(); }, {disabled: !on})),
             h("td", {class: "mono small"}, on ? addr(p) : h("span", {class: "mute"}, "Not imported")));
         })))),
-      h("p", {class: "small mute"}, `Measured for ${res.seconds_measured} seconds. Names come from the stream's SDT; type your own where it is empty.`));
+      h("p", {class: "small mute"}, `Measured for ${res.seconds_measured} seconds. Names come from the stream's SDT; type your own where it is empty.` +
+        (exc.size && [...exc.values()].some(Boolean) ? " Channels marked \"Already added\" are left out; tick one only if you really want a second copy." : "")));
     foot.replaceChildren(h("span", {class: "mute"}, `${sel.size} of ${res.programs.length} channels selected`),
       h("label", {style: "flex-direction:row;align-items:center;gap:8px"}, h("input", {type: "checkbox", checked: st.start, onchange: (e) => st.start = e.target.checked}), "Start them now"),
       h("a", {class: "btn", href: "#/streams"}, "Cancel"),
@@ -889,19 +947,20 @@ async function pageSplit(params) {
   }
   async function doScan() {
     if (!st.url) return toast("Enter the input address", true);
-    scanning = true; drawTop(); stopCount = countdown(scanMsg, 10);
-    try { res = await post("/api/scan", {url: st.url, nic: st.nic, seconds: 5}); sel = new Set(res.programs.filter((p) => p.live).map((p) => p.program)); scanMsg.textContent = ""; }
+    scanning = true; drawSaved(); drawTop(); stopCount = countdown(scanMsg, 10);
+    try { res = await post("/api/scan", {url: st.url, nic: st.nic, seconds: 5}); sel = new Set(res.programs.filter((p) => p.live && !existing(p)).map((p) => p.program)); scanMsg.textContent = ""; }
     catch (e) { scanMsg.textContent = ""; list.replaceChildren(h("h2", {}, "Channels found"), h("div", {class: "errbox"}, e.message)); toast("Scan failed", true); }
-    stopCount(); scanning = false; drawTop(); if (res) drawList();
+    stopCount(); scanning = false; drawSaved(); drawTop(); if (res) drawList();
   }
   async function create() {
-    const progs = res.programs.filter((p) => sel.has(p.program)).map((p) => ({program: p.program, name: nameOf(p).trim(), output: outOf(p)}));
+    const progs = res.programs.filter((p) => sel.has(p.program)).map((p) => ({program: p.program, name: nameOf(p).trim(), output: outOf(p), force: !!existing(p)}));
     try {
       const r = await post("/api/split", {url: st.url, input_nic: st.nic, mode: st.mode, prefix: st.prefix, first_output: st.first, step: st.step, output_nic: st.outNic, profile_id: st.profile, gpu: st.gpu, programs: progs, start: st.start});
-      toast(`${r.created.length} channels created`); location.hash = "#/streams";
+      const sk = (r.skipped || []).length;
+      toast(`${r.created.length} channels created` + (sk ? `, ${sk} already there (skipped)` : "")); location.hash = "#/streams";
     } catch (e) { toast(e.message, true); }
   }
-  drawTop(); drawList();
+  drawSaved(); drawTop(); drawList();
   if (st.url && params.get("scan") === "1") doScan();
 }
 

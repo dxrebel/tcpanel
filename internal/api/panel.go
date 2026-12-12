@@ -211,6 +211,7 @@ func (s *Server) getConfig(w http.ResponseWriter, r *http.Request) {
 		"categories": cfg.Categories, "bouquets": cfg.Bouquets,
 		"logos": s.logos(cfg), "gpus": ffcmd.QueryGPUs(), "cards": s.Panel.Net.Cards(st),
 		"tie_to_card": st.TieStreamToCard, "ffmpeg": ffcmd.Probe(s.Mgr.FFmpeg),
+		"stream_listen": streamListen(s),
 	})
 }
 
@@ -721,6 +722,7 @@ type splitReq struct {
 		Program int    `json:"program"`
 		Name    string `json:"name"`
 		Output  string `json:"output"` // udp, http_ts, hls, http_ts+hls (default: udp)
+		Force   bool   `json:"force"`  // add even if this channel is already in the panel
 	} `json:"programs"`
 	Start bool `json:"start"`
 }
@@ -756,8 +758,25 @@ func (s *Server) split(w http.ResponseWriter, r *http.Request) {
 	}
 	cfg := s.Mgr.Config()
 	var news []model.Stream
+	type skip struct {
+		Program int    `json:"program"`
+		Name    string `json:"name"`
+		ID      int    `json:"id"`
+		Reason  string `json:"reason"`
+	}
+	var skipped []skip
 	udpN := 0 // UDP addresses are numbered only over the channels that go out as UDP
 	for _, p := range q.Programs {
+		if !p.Force {
+			nm := strings.TrimSpace(p.Name)
+			if nm == "" {
+				nm = fmt.Sprintf("Program %d", p.Program)
+			}
+			if id, why := existingChannel(cfg, q.URL, p.Program, q.Prefix+nm); id > 0 {
+				skipped = append(skipped, skip{p.Program, nm, id, why})
+				continue
+			}
+		}
 		outKind := p.Output
 		if outKind == "" {
 			outKind = "udp"
@@ -765,11 +784,11 @@ func (s *Server) split(w http.ResponseWriter, r *http.Request) {
 		var outs []model.Output
 		switch outKind {
 		case "http_ts":
-			outs = []model.Output{{Type: model.OutHTTPTS}}
+			outs = []model.Output{{Type: model.OutHTTPTS, NIC: q.OutNIC}}
 		case "hls":
-			outs = []model.Output{{Type: model.OutHLS, Variant: -1}}
+			outs = []model.Output{{Type: model.OutHLS, Variant: -1, NIC: q.OutNIC}}
 		case "http_ts+hls":
-			outs = []model.Output{{Type: model.OutHTTPTS}, {Type: model.OutHLS, Variant: -1}}
+			outs = []model.Output{{Type: model.OutHTTPTS, NIC: q.OutNIC}, {Type: model.OutHLS, Variant: -1, NIC: q.OutNIC}}
 		case "udp":
 		default:
 			http.Error(w, "output must be udp, http_ts, hls or http_ts+hls", 400)
@@ -840,8 +859,42 @@ func (s *Server) split(w http.ResponseWriter, r *http.Request) {
 			_ = s.Mgr.Start(id)
 		}
 	}
-	s.Mgr.Event(false, "split %s into %d channels", q.URL, len(ids))
-	writeJSON(w, map[string]any{"created": ids})
+	s.Mgr.Event(false, "split %s into %d channels (%d already there, skipped)", q.URL, len(ids), len(skipped))
+	writeJSON(w, map[string]any{"created": ids, "skipped": skipped})
+}
+
+// SourceKey makes inputs comparable: for UDP/RTP only the address and port
+// count (udp://eno3@1.2.3.4:5, udp://@1.2.3.4:5?x=1 and 1.2.3.4:5 are the same).
+func SourceKey(src string) string {
+	src = strings.ToLower(strings.TrimSpace(normalizeSource(strings.TrimSpace(src))))
+	scheme, rest, ok := strings.Cut(src, "://")
+	if !ok || (scheme != "udp" && scheme != "rtp") {
+		return src
+	}
+	rest, _, _ = strings.Cut(rest, "?")
+	if _, after, found := strings.Cut(rest, "@"); found {
+		rest = after
+	}
+	return "udp://" + rest
+}
+
+// existingChannel finds a channel that already carries this program of this
+// input, or has this name. It returns its id and why it matched.
+func existingChannel(cfg *model.Config, src string, program int, name string) (int, string) {
+	key := SourceKey(src)
+	for _, st := range cfg.Streams {
+		for _, u := range st.Sources {
+			if SourceKey(u) == key && st.Program == program {
+				return st.ID, "same input and program"
+			}
+		}
+	}
+	for _, st := range cfg.Streams {
+		if strings.EqualFold(strings.TrimSpace(st.Name), strings.TrimSpace(name)) {
+			return st.ID, "same name"
+		}
+	}
+	return 0, ""
 }
 
 // ---------------------------------------------------------------- network

@@ -141,3 +141,8 @@ Look: dark theme, green accent (#4ade80), Inter + Space Grotesk fonts, large tou
 - New internal/udprelay: one reader per UDP/RTP input (host:port|card), copies packets to each channel over 127.0.0.1 (own port per channel, RTP header stripped). Supervisor sets Env.UDPIn per stream, Detach when the channel loop ends. Scan also reads through it (temporary negative id), so scanning doesn't steal packets from running channels.
 - UDP input bitrate now shown (measured by the relay).
 - Still true: if another program (XUI, Astra) binds the same unicast port, it can steal packets; use multicast then.
+
+## v17
+- Relay fix: unicast inputs share one socket whatever card was named (key = host:port; card only for multicast). v16 opened two sockets when one channel had udp://card@ip:port and another udp://@ip:port -> stealing again. Test: internal/udprelay/udprelay_test.go.
+- Outputs: HTTP-type outputs (HTTP-TS, HLS, DASH, MSS, JPEG) get "Viewers come in through card" (Output.NIC). When set, only requests arriving on that card's IP (or loopback) are served (api.cardAllowed), and links show that IP. UDP keeps "Send out through card" (localaddr; Linux picks the card of the source IP for multicast).
+- Split: "Inputs already in the panel" list (grouped by SourceKey: udp host:port ignoring card/query), Rescan/Edit buttons; after a scan, channels already added (same input+program, or same name) are marked "Already added · #id", left unticked; server skips them unless force=true and returns "skipped". Output card applies to HTTP outputs too. /api/config returns stream_listen.

@@ -6,10 +6,12 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"tcpanel/internal/model"
 
 	"tcpanel/internal/auth"
 	"tcpanel/internal/detect"
@@ -82,6 +84,10 @@ func (s *Server) streamRoutes(mux *http.ServeMux) {
 	files := http.StripPrefix("/stream/", http.FileServer(http.Dir(filepath.Join(s.Mgr.Env.WorkDir, "stream"))))
 	mux.HandleFunc("GET /stream/", func(w http.ResponseWriter, r *http.Request) {
 		if strings.Contains(r.URL.Path, "/overlay.txt") {
+			http.NotFound(w, r)
+			return
+		}
+		if id, err := strconv.Atoi(strings.SplitN(strings.TrimPrefix(r.URL.Path, "/stream/"), "/", 2)[0]); err == nil && !s.cardAllowed(r, id) {
 			http.NotFound(w, r)
 			return
 		}
@@ -240,6 +246,10 @@ func (s *Server) httpTS(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if !s.cardAllowed(r, id) {
+		http.NotFound(w, r)
+		return
+	}
 	if src, ok := s.Mgr.IsDirect(id); ok {
 		http.Redirect(w, r, src, http.StatusFound)
 		return
@@ -262,4 +272,50 @@ func (s *Server) embed(w http.ResponseWriter, r *http.Request) {
 var src="/stream/%d/index.m3u8",v=document.getElementById("v");
 if(v.canPlayType("application/vnd.apple.mpegurl")){v.src=src}else if(window.Hls){var h=new Hls({lowLatencyMode:true});h.loadSource(src);h.attachMedia(v)}
 </script></body></html>`, id)
+}
+
+// cardAllowed: when a channel's HTTP outputs (HTTP-TS, HLS, DASH, MSS, JPEG)
+// are tied to a card, viewers must come in through that card's IP. Requests
+// from this server itself (127.0.0.1, e.g. XUI pulling locally) always work.
+func (s *Server) cardAllowed(r *http.Request, id int) bool {
+	cfg := s.Mgr.Config()
+	var nics []string
+	for _, st := range cfg.Streams {
+		if st.ID != id {
+			continue
+		}
+		for _, o := range st.Outputs {
+			switch o.Type {
+			case model.OutHTTPTS, model.OutHLS, model.OutHLSFMP4, model.OutDASH, model.OutMSS, model.OutJPEG:
+				if o.NIC == "" {
+					return true
+				}
+				nics = append(nics, o.NIC)
+			}
+		}
+	}
+	if len(nics) == 0 {
+		return true
+	}
+	la, _ := r.Context().Value(http.LocalAddrContextKey).(net.Addr)
+	if la == nil {
+		return true
+	}
+	host, _, err := net.SplitHostPort(la.String())
+	if err != nil {
+		return true
+	}
+	ip := net.ParseIP(host)
+	if ip == nil || ip.IsLoopback() {
+		return true
+	}
+	if v4 := ip.To4(); v4 != nil {
+		host = v4.String()
+	}
+	for _, n := range nics {
+		if n == host {
+			return true
+		}
+	}
+	return false
 }

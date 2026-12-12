@@ -167,3 +167,5 @@ textarea{resize:vertical}
 .side nav{gap:0}
 tr.dim td{opacity:.55}
 th input[type=checkbox],td input[type=checkbox]{width:20px;height:20px}
+tr.sel td{background:rgba(74,222,128,.06)}
+a.pill{text-decoration:none}
