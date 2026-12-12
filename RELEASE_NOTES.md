@@ -1,5 +1,6 @@
-XAccel-style menu and stream settings.
-- New grouped menu like XAccel: SYSTEM, SERVER, STREAM, PROFILE, DVB, CAM, VOD, PROXY, CATEGORY, NGINX, FILE, USER, BOUQUET, PACKAGE, ACCOUNT, TOOLS, SETTINGS (phase-2 parts marked 'soon').
-- Stream settings in XAccel order: Stream ID, name, category, bouquets, URL #1..n with Probe and input settings (user agent, headers, proxy, timeout), format flags, sleep schedule, timeshift, restart and stop schedules, direct source, stream on demand, rate emulation.
-- Categories and Bouquets pages.
-- Changing name, category, bouquets or schedules no longer restarts the channel.
+UDP input and scan.
+- Astra-style addresses work: udp://card@239.1.1.1:1234 and udp://card@<this server IP>:port. A wrong card name shows the cards this server has.
+- No packets for 10 s during a scan -> clear message with the command to check who uses the port.
+- Scan shows Live / Off (no data) for every channel and 'N channels: x live, y off'; only live ones are preselected.
+- 10-second countdown while scanning (Split input and Probe).
+- Bitrate and lost packets are measured correctly even when some channels are off air.
