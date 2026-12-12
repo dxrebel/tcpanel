@@ -169,3 +169,44 @@ func (p *infoParser) feed(line string) (noise bool) {
 	}
 	return reNoise.MatchString(line)
 }
+
+// ---------------------------------------------------------------- TCP input bytes
+
+var (
+	rePID   = regexp.MustCompile(`pid=(\d+)`)
+	reBytes = regexp.MustCompile(`bytes_received:(\d+)`)
+)
+
+// tcpRxByPID sums bytes received on the TCP sockets of each process
+// ("ss -tinpH"). /proc/<pid>/io does not count socket reads, so this is how
+// the input bitrate of HTTP/HLS/RTMP channels is measured.
+func tcpRxByPID() map[int]uint64 {
+	out, err := exec.Command("ss", "-tinpH").Output()
+	if err != nil {
+		return nil
+	}
+	return parseSS(string(out))
+}
+
+func parseSS(out string) map[int]uint64 {
+	res := map[int]uint64{}
+	var pids []int
+	for _, line := range strings.Split(out, "\n") {
+		if line == "" {
+			continue
+		}
+		if line[0] != ' ' && line[0] != '\t' { // socket line
+			pids = pids[:0]
+			for _, m := range rePID.FindAllStringSubmatch(line, -1) {
+				n, _ := strconv.Atoi(m[1])
+				pids = append(pids, n)
+			}
+			continue
+		}
+		if m := reBytes.FindStringSubmatch(line); m != nil && len(pids) > 0 {
+			n, _ := strconv.ParseUint(m[1], 10, 64)
+			res[pids[0]] += n
+		}
+	}
+	return res
+}

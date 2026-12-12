@@ -144,6 +144,12 @@ func (c *Config) Effective(s Stream) (Profile, error) {
 	if s.Overlay != nil {
 		p.Overlay = s.Overlay
 	}
+	if s.OverlayText != nil {
+		p.OverlayText = s.OverlayText
+		if s.OverlayText.Text == "" {
+			p.OverlayText = nil
+		}
+	}
 	if p.Mode == ModeLogo && (p.Overlay == nil || p.Overlay.Image == "") {
 		return p, errors.New("mode is 'transcode with logo' but no logo is chosen")
 	}

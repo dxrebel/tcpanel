@@ -21,6 +21,7 @@ import (
 	"tcpanel/internal/model"
 	"tcpanel/internal/network"
 	"tcpanel/internal/scan"
+	"tcpanel/internal/sysinfo"
 )
 
 // Panel holds what the panel pages need besides the supervisor.
@@ -28,6 +29,7 @@ type Panel struct {
 	NetPath  string // /var/lib/tcpanel/network.json
 	LogoDir  string // /var/lib/tcpanel/logos
 	Net      *network.Monitor
+	Sys      *sysinfo.Sampler
 	FFmpegCL string
 }
 
@@ -113,6 +115,7 @@ func (s *Server) dashboard(w http.ResponseWriter, r *http.Request) {
 		"gpus": ffcmd.QueryGPUs(), "assigned": assigned, "streams": statuses,
 		"cards": cards, "events": first(s.Mgr.Events(), 8),
 		"ffmpeg": ffcmd.Probe(s.Mgr.FFmpeg), "stream_listen": streamListen(s), "version": s.Version,
+		"cpu": s.Panel.Sys.Get(),
 	})
 }
 
@@ -172,7 +175,7 @@ func (s *Server) getConfig(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]any{
 		"profiles": cfg.Profiles, "streams": cfg.Streams, "audio_presets": cfg.AudioPresets,
 		"logos": s.logos(cfg), "gpus": ffcmd.QueryGPUs(), "cards": s.Panel.Net.Cards(st),
-		"tie_to_card": st.TieStreamToCard,
+		"tie_to_card": st.TieStreamToCard, "ffmpeg": ffcmd.Probe(s.Mgr.FFmpeg),
 	})
 }
 

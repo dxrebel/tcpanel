@@ -35,6 +35,7 @@ import (
 	"tcpanel/internal/remote"
 	"tcpanel/internal/settings"
 	"tcpanel/internal/supervisor"
+	"tcpanel/internal/sysinfo"
 )
 
 const defaultSettings = "/var/lib/tcpanel/settings.json"
@@ -305,7 +306,7 @@ func run(args []string) error {
 	}
 
 	srv := &api.Server{Mgr: mgr, Hub: hub, Settings: store, Sessions: auth.NewSessions(), FFprobe: *ffprobe, Version: version,
-		Panel: &api.Panel{NetPath: filepath.Join(*work, "network.json"), LogoDir: filepath.Join(*work, "logos"), Net: network.NewMonitor()}}
+		Panel: &api.Panel{NetPath: filepath.Join(*work, "network.json"), LogoDir: filepath.Join(*work, "logos"), Net: network.NewMonitor(), Sys: sysinfo.New()}}
 	ls := &listeners{srv: srv}
 	srv.ApplyListen = ls.apply
 	if err := ls.apply(store.Get()); err != nil {

@@ -374,8 +374,29 @@ func videoGraph(s model.Stream, p model.Profile, gpu int, vSel string, logoIn in
 		if col == "" {
 			col = "white"
 		}
-		cpuSteps = append(cpuSteps, fmt.Sprintf("drawtext=fontfile=%s:textfile=%s:reload=1:x=%d:y=%d:fontsize=%d:fontcolor=%s:borderw=2",
-			env.FontFile, txt, t.X, t.Y, fs, col))
+		x, y := strconv.Itoa(t.X), strconv.Itoa(t.Y)
+		switch t.Pos { // tw/th = text size, w/h = video size
+		case "tl":
+			x, y = "24", "24"
+		case "tr":
+			x, y = "w-tw-24", "24"
+		case "bl":
+			x, y = "24", "h-th-24"
+		case "br":
+			x, y = "w-tw-24", "h-th-24"
+		case "tc":
+			x, y = "(w-tw)/2", "24"
+		case "bc":
+			x, y = "(w-tw)/2", "h-th-24"
+		}
+		box := ""
+		if t.Box {
+			box = ":box=1:boxcolor=black@0.5:boxborderw=10"
+		}
+		// reload=25: the text file is read again every 25 frames, so the panel
+		// can change the text without restarting the channel
+		cpuSteps = append(cpuSteps, fmt.Sprintf("drawtext=fontfile=%s:textfile=%s:reload=25:x=%s:y=%s:fontsize=%d:fontcolor=%s:borderw=2%s",
+			env.FontFile, txt, x, y, fs, col, box))
 	}
 	if cpuDecode {
 		// frames come from the CPU decoder: CPU-only filters first, then one upload
@@ -771,8 +792,18 @@ func validate(s model.Stream, p model.Profile) error {
 			return errors.New("overlay image path has a character that is not allowed")
 		}
 	}
-	if t := p.OverlayText; t != nil && !regexp.MustCompile(`^(#[0-9a-fA-F]{6}|[a-z]*)$`).MatchString(t.Color) {
-		return errors.New("overlay text color must be a name or #rrggbb")
+	if t := p.OverlayText; t != nil {
+		if !regexp.MustCompile(`^(#[0-9a-fA-F]{6}|[a-z]*)$`).MatchString(t.Color) {
+			return errors.New("overlay text color must be a name or #rrggbb")
+		}
+		switch t.Pos {
+		case "", "tl", "tr", "bl", "br", "tc", "bc":
+		default:
+			return errors.New("overlay text position must be tl, tr, bl, br, tc or bc")
+		}
+		if len(t.Text) > 500 {
+			return errors.New("overlay text is too long (500 characters max)")
+		}
 	}
 	return nil
 }

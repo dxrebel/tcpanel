@@ -44,7 +44,9 @@ type OverlayText struct {
 	X        int    `json:"x"`
 	Y        int    `json:"y"`
 	FontSize int    `json:"font_size"`
-	Color    string `json:"color"` // white, yellow, #ffffff
+	Color    string `json:"color"`         // white, yellow, #ffffff
+	Pos      string `json:"pos,omitempty"` // tl, tr, bl, br, tc, bc; empty = use X/Y
+	Box      bool   `json:"box,omitempty"` // dark box behind the text
 }
 
 type Rect struct{ X, Y, W, H int }
@@ -116,43 +118,44 @@ type Limits struct {
 }
 
 type Stream struct {
-	ID            int       `json:"id"`
-	Name          string    `json:"name"`
-	Category      string    `json:"category"`
-	Bouquets      []string  `json:"bouquets"`
-	Sources       []string  `json:"sources"`      // URL #1, #2 ... (failover order)
-	InputNIC      string    `json:"input_nic"`    // read-from card IP for UDP multicast
-	Program       int       `json:"program"`      // MPTS program number, 0 = whole input
-	FormatFlags   []string  `json:"format_flags"` // genpts, igndts, discardcorrupt, nobuffer
-	RateEmulation bool      `json:"rate_emulation"`
-	OnDemand      bool      `json:"on_demand"`
-	DirectSource  bool      `json:"direct_source"`
-	Timeshift     int       `json:"timeshift"` // seconds
-	Restart       *Schedule `json:"restart_schedule,omitempty"`
-	Stop          *Schedule `json:"stop_schedule,omitempty"`
-	ProfileID     int       `json:"profile_id"`
-	Custom        *Profile  `json:"custom,omitempty"`  // own settings instead of a saved profile
-	Mode          Mode      `json:"mode,omitempty"`    // overrides the profile's mode
-	Overlay       *Overlay  `json:"overlay,omitempty"` // channel logo, overrides the profile's`
-	GPU           GPUChoice `json:"gpu"`
-	Decoder       string    `json:"decoder,omitempty"` // auto (GPU, falls back to CPU), gpu, cpu
-	VideoMap      string    `json:"video_map"`         // v:best, v:0, v:1
-	AudioMap      string    `json:"audio_map"`         // a, a:0, a:1
-	SubtitleMap   string    `json:"subtitle_map"`      // s:0?
-	ServiceID     int       `json:"service_id"`
-	ServiceType   string    `json:"service_type"` // digital_tv, digital_radio, hevc_digital_hdtv ...
-	ServiceName   string    `json:"service_name"`
-	Provider      string    `json:"service_provider"`
-	PMTStartPID   int       `json:"pmt_start_pid"`
-	StartPID      int       `json:"start_pid"`
-	ColorRange    string    `json:"color_range"`
-	ColorSpace    string    `json:"color_space"`
-	ColorPrim     string    `json:"color_primaries"`
-	ColorTRC      string    `json:"color_trc"`
-	Limits        Limits    `json:"limits"`
-	EPGChannelID  string    `json:"epg_channel_id"`
-	Logo          string    `json:"logo"`
-	OfflineVideo  string    `json:"offline_video"`
-	Outputs       []Output  `json:"outputs"`
-	Enabled       bool      `json:"enabled"`
+	ID            int          `json:"id"`
+	Name          string       `json:"name"`
+	Category      string       `json:"category"`
+	Bouquets      []string     `json:"bouquets"`
+	Sources       []string     `json:"sources"`      // URL #1, #2 ... (failover order)
+	InputNIC      string       `json:"input_nic"`    // read-from card IP for UDP multicast
+	Program       int          `json:"program"`      // MPTS program number, 0 = whole input
+	FormatFlags   []string     `json:"format_flags"` // genpts, igndts, discardcorrupt, nobuffer
+	RateEmulation bool         `json:"rate_emulation"`
+	OnDemand      bool         `json:"on_demand"`
+	DirectSource  bool         `json:"direct_source"`
+	Timeshift     int          `json:"timeshift"` // seconds
+	Restart       *Schedule    `json:"restart_schedule,omitempty"`
+	Stop          *Schedule    `json:"stop_schedule,omitempty"`
+	ProfileID     int          `json:"profile_id"`
+	Custom        *Profile     `json:"custom,omitempty"`       // own settings instead of a saved profile
+	Mode          Mode         `json:"mode,omitempty"`         // overrides the profile's mode
+	Overlay       *Overlay     `json:"overlay,omitempty"`      // channel logo, overrides the profile's
+	OverlayText   *OverlayText `json:"overlay_text,omitempty"` // channel text, overrides the profile's (text "" = none)`
+	GPU           GPUChoice    `json:"gpu"`
+	Decoder       string       `json:"decoder,omitempty"` // auto (GPU, falls back to CPU), gpu, cpu
+	VideoMap      string       `json:"video_map"`         // v:best, v:0, v:1
+	AudioMap      string       `json:"audio_map"`         // a, a:0, a:1
+	SubtitleMap   string       `json:"subtitle_map"`      // s:0?
+	ServiceID     int          `json:"service_id"`
+	ServiceType   string       `json:"service_type"` // digital_tv, digital_radio, hevc_digital_hdtv ...
+	ServiceName   string       `json:"service_name"`
+	Provider      string       `json:"service_provider"`
+	PMTStartPID   int          `json:"pmt_start_pid"`
+	StartPID      int          `json:"start_pid"`
+	ColorRange    string       `json:"color_range"`
+	ColorSpace    string       `json:"color_space"`
+	ColorPrim     string       `json:"color_primaries"`
+	ColorTRC      string       `json:"color_trc"`
+	Limits        Limits       `json:"limits"`
+	EPGChannelID  string       `json:"epg_channel_id"`
+	Logo          string       `json:"logo"`
+	OfflineVideo  string       `json:"offline_video"`
+	Outputs       []Output     `json:"outputs"`
+	Enabled       bool         `json:"enabled"`
 }

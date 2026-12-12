@@ -76,6 +76,8 @@ func (s *Server) diagReport() string {
 	if syscall.Statfs(s.Mgr.Env.WorkDir, &fs) == nil {
 		w("disk free in %s: %.1f GB", s.Mgr.Env.WorkDir, float64(fs.Bavail)*float64(fs.Bsize)/1e9)
 	}
+	ci := s.Panel.Sys.Get()
+	w("cpu: %s  sockets %d  cores %d  threads %d  total %.1f%%  ram %d/%d MB", ci.Model, ci.Sockets, ci.Cores, ci.Threads, ci.TotalPct, ci.MemUsedMB, ci.MemTotMB)
 	c := ffcmd.Probe(s.Mgr.FFmpeg)
 	w("\n== FFmpeg\npath: %s  found: %v\n%s\nnvenc: %v  hevc_nvenc: %v  cuda filters: %v  libfdk_aac: %v  drawtext: %v  delogo: %v\nproblem: %s", c.Path, c.Found, c.Version, c.NVENC, c.HEVCNVENC, c.CUDAFilters, c.FDKAAC, c.Drawtext, c.Delogo, c.Problem)
 	drv, _ := exec.Command("nvidia-smi", "--query-gpu=driver_version", "--format=csv,noheader").Output()

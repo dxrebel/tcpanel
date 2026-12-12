@@ -128,3 +128,8 @@ dialog::backdrop{background:#000b}
 .copy{background:none;border:0;color:var(--link);cursor:pointer;font-size:14px;padding:0 6px}
 .inrow{display:grid;grid-template-columns:minmax(0,1fr) 260px;gap:16px;align-items:start}
 @media(max-width:900px){.details{grid-template-columns:1fr}.inrow{grid-template-columns:1fr}}
+.sparkwrap{position:relative;height:120px;background:#0b0e13;border:1px solid var(--line);border-radius:10px;overflow:hidden}
+.spark{width:100%;height:100%;display:block}.spark .grid{stroke:#1d2430;stroke-width:1}
+.sparklbl{position:absolute;top:6px;left:10px}
+.threads{display:grid;grid-template-columns:repeat(auto-fill,minmax(10px,1fr));gap:3px;height:56px}
+.th{background:#1b222c;border-radius:2px;display:flex;align-items:flex-end;overflow:hidden}.th i{display:block;width:100%;border-radius:2px}

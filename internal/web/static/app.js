@@ -111,6 +111,7 @@ async function pageDashboard(full) {
   let filter = "all", search = "";
   const v = $("view");
   const statsBox = h("div", {class: "row"}), gpuBox = h("div", {class: "row"}), tbody = h("tbody"), filtersBox = h("div", {class: "filters"});
+  const cpuBox = h("div");
   const outBox = h("div", {class: "list"}), evBox = h("div", {class: "events"}), sub = h("div", {class: "mute small"}), banner = h("div");
   const open = pageDashboard.open || (pageDashboard.open = new Set());
   v.replaceChildren(
@@ -118,7 +119,7 @@ async function pageDashboard(full) {
       h("div", {class: "actions"},
         h("button", {class: "btn", onclick: async () => { if (confirm("Restart every running channel?")) { await post("/api/restart-all", {}); toast("Restarting all channels"); } }}, "Restart all"),
         h("a", {class: "btn primary", href: "#/stream/new"}, "Add stream"))),
-    banner, full ? null : statsBox, full ? null : gpuBox,
+    banner, full ? null : statsBox, full ? null : cpuBox, full ? null : gpuBox,
     h("section", {class: "card cardtable"},
       h("div", {class: "thead"}, h("div", {class: "row", style: "align-items:center;gap:14px"}, h("h2", {}, "Streams"), filtersBox),
         h("input", {placeholder: "Search channels", style: "max-width:260px", oninput: (e) => { search = e.target.value.toLowerCase(); draw(); }})),
@@ -151,7 +152,7 @@ async function pageDashboard(full) {
         h("td", {class: "mono small", style: "max-width:230px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap", title: (s.sources || [])[st.source_index || 0]}, (s.sources || [])[st.source_index || 0] || ""),
         h("td", {}, h("span", {class: "pill " + mc}, ml)),
         h("td", {}, gpuTxt), h("td", {}, outputSummary(s)),
-        h("td", {}, run ? st.cpu_pct.toFixed(1) + "%" : "-"),
+        h("td", {title: run ? cpuTitle(st.cpu_pct, D) : ""}, run ? st.cpu_pct.toFixed(1) + "%" : "-", run ? h("div", {class: "sub"}, "of 1 thread") : null),
         h("td", {}, run && st.in_kbps ? kbps(st.in_kbps) : "-"),
         h("td", {class: "mono small"}, run ? uptime(st.since) : "-"),
         h("td", {style: run && st.speed && st.speed < 0.95 ? "color:#fcd34d" : ""}, run ? `${(st.speed || 0).toFixed(2)}x` : "-"),
@@ -174,6 +175,7 @@ async function pageDashboard(full) {
       stat("Live streams", D.live, `of ${D.configured} configured`), stat("Input traffic", mbps(D.input_mbps), D.roles_set ? "input cards" : "all cards"),
       stat("Output traffic", mbps(D.output_mbps), D.roles_set ? "output cards" : "all cards"),
       stat("Alerts", D.alerts, D.alerts ? `${D.alerts} channel(s) restarting or failing` : "all good"));
+    if (D.cpu) cpuBox.replaceChildren(cpuCard(D.cpu));
     gpuBox.replaceChildren(...((D.gpus || []).length ? D.gpus.map((g) => {
       const mem = Math.round((100 * g.mem_used_mb) / Math.max(1, g.mem_total_mb));
       return h("section", {class: "card gpu"},
@@ -232,7 +234,7 @@ function details(st, s, p, D) {
   const run = st.state === "running";
   const ln = (...k) => h("div", {class: "dl"}, ...k);
   const left = [
-    ln(`CPU Usage: ${run ? st.cpu_pct.toFixed(1) : "0.0"}%`), ln(`System Memory Usage: ${run ? Math.round(st.mem_mb) : 0} MiB`), ln(`Input traffic: ${run ? kbps(st.in_kbps) : "-"}`), h("div", {class: "gap"}),
+    ln(`CPU Usage: ${run ? st.cpu_pct.toFixed(1) : "0.0"}% of one thread` + (run && D.cpu && D.cpu.threads ? `  (${(st.cpu_pct / D.cpu.threads).toFixed(2)}% of all ${D.cpu.threads} threads)` : "")), ln(`System Memory Usage: ${run ? Math.round(st.mem_mb) : 0} MiB`), ln(`Input traffic: ${run ? kbps(st.in_kbps) : "-"}`), h("div", {class: "gap"}),
     ...(s.sources || []).map((u, i) => ln(`Input #${i + 1}: `, h("span", {class: "url"}, u), copyBtn(u),
       run && (st.source_index || 0) === i ? h("span", {class: "ok", title: "This input is in use"}, " ✓") : (i > 0 ? h("span", {class: "mute"}, " backup") : null))),
     s.program ? ln(`Program: ${s.program}`) : null,
@@ -248,6 +250,33 @@ function details(st, s, p, D) {
   ];
   return h("div", {class: "dwrap"}, st.last_error && st.state !== "running" ? h("div", {class: "errbox", style: "margin-bottom:12px"}, st.last_error) : null,
     h("div", {class: "details"}, h("div", {}, left), h("div", {}, right)));
+}
+function cpuTitle(pct, D) {
+  const t = D.cpu && D.cpu.threads;
+  return `100% = one CPU thread fully busy (like top).` + (t ? ` This server has ${t} threads, so this is ${(pct / t).toFixed(2)}% of the whole CPU.` : "");
+}
+function sparkSVG(values, max, color) {
+  const W = 600, H = 120, n = Math.max(values.length, 2);
+  const pts = values.map((v, i) => [(i / (n - 1)) * W, H - (Math.min(max, v) / max) * (H - 6) - 3]);
+  const line = pts.map((p, i) => (i ? "L" : "M") + p[0].toFixed(1) + " " + p[1].toFixed(1)).join(" ");
+  const area = pts.length ? line + ` L ${pts[pts.length - 1][0].toFixed(1)} ${H} L 0 ${H} Z` : "";
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg"); svg.setAttribute("viewBox", `0 0 ${W} ${H}`); svg.setAttribute("preserveAspectRatio", "none"); svg.setAttribute("class", "spark");
+  for (const y of [0.25, 0.5, 0.75]) { const l = document.createElementNS(ns, "line"); l.setAttribute("x1", 0); l.setAttribute("x2", W); l.setAttribute("y1", H * y); l.setAttribute("y2", H * y); l.setAttribute("class", "grid"); svg.append(l); }
+  const a = document.createElementNS(ns, "path"); a.setAttribute("d", area); a.setAttribute("fill", color); a.setAttribute("fill-opacity", "0.15"); svg.append(a);
+  const p = document.createElementNS(ns, "path"); p.setAttribute("d", line); p.setAttribute("fill", "none"); p.setAttribute("stroke", color); p.setAttribute("stroke-width", "2"); p.setAttribute("vector-effect", "non-scaling-stroke"); svg.append(p);
+  return svg;
+}
+function cpuCard(c) {
+  const col = (v) => (v >= 85 ? "#fca5a5" : v >= 60 ? "#fcd34d" : "#4ade80");
+  return h("section", {class: "card sect"},
+    h("div", {class: "gpuhead"}, h("div", {}, h("h2", {}, "CPU"), h("div", {class: "small mute"}, `${c.model || "CPU"} · ${c.sockets} socket${c.sockets === 1 ? "" : "s"} · ${c.cores} cores · ${c.threads} threads`)),
+      h("div", {style: "text-align:right"}, h("div", {class: "v", style: `font:600 30px 'Space Grotesk',Inter;color:${col(c.total_pct)}`}, c.total_pct.toFixed(1) + "%"), h("div", {class: "small mute"}, "of all threads"))),
+    h("div", {class: "sparkwrap"}, sparkSVG(c.history || [], 100, "#60a5fa"), h("div", {class: "small mute sparklbl"}, "last 3 minutes")),
+    h("div", {}, h("div", {class: "small mute", style: "margin-bottom:6px"}, "Each thread (hover for the number)"),
+      h("div", {class: "threads"}, (c.per_thread || []).map((v, i) => h("div", {class: "th", title: `thread ${i}: ${v.toFixed(0)}%`}, h("i", {style: `height:${Math.max(2, v)}%;background:${col(v)}`}))))),
+    h("div", {class: "row small mute", style: "gap:24px"}, h("span", {}, `RAM ${(c.mem_used_mb / 1024).toFixed(1)} of ${(c.mem_total_mb / 1024).toFixed(0)} GB`), h("span", {}, `Load ${(c.load || []).join(" / ")}`),
+      h("span", {}, "Stream CPU % = share of one thread (like top)")));
 }
 function stat(label, v, sub) { return h("div", {class: "card stat"}, h("div", {class: "small mute"}, label), h("div", {class: "v"}, v), h("div", {class: "small mute"}, sub)); }
 function meter(label, right, pct, color) {
@@ -278,6 +307,7 @@ async function pageEditor(idStr) {
   if (!ed.sources || !ed.sources.length) ed.sources = [""];
   if (!ed.mode) ed.mode = effective(ed).mode;
   if (!ed.custom && !CFG.profiles.find((p) => p.id === ed.profile_id)) ed.custom = newStream().custom;
+  if (!ed.overlay_text && ed.custom && ed.custom.overlay_text) { ed.overlay_text = ed.custom.overlay_text; delete ed.custom.overlay_text; }
   const v = $("view");
   const left = h("div", {class: "col"});
   const stepsBox = h("ol", {class: "steps"}), cmdBox = h("pre", {class: "cmd"}, "..."), cmdNote = h("div", {class: "small mute"}), errBox = h("div");
@@ -414,6 +444,22 @@ async function pageEditor(idStr) {
             field(`Size: ${o.size_pct || 0}% of video width`, h("input", {type: "range", min: 3, max: 30, value: o.size_pct || 12, onchange: (e) => { o.size_pct = Number(e.target.value); draw(); schedulePreview(); }})),
             field(`Opacity: ${Math.round((o.opacity || 1) * 100)}%`, h("input", {type: "range", min: 10, max: 100, value: Math.round((o.opacity || 1) * 100), onchange: (e) => { o.opacity = Number(e.target.value) / 100; draw(); schedulePreview(); }}))))));
     }
+    // text on video
+    if (isTx()) {
+      const t = ed.overlay_text || {text: "", pos: "tr", font_size: 32, color: "white", box: false, x: 100, y: 100};
+      const setT = (f) => { f(t); ed.overlay_text = t; schedulePreview(); };
+      const noDT = CFG.ffmpeg && CFG.ffmpeg.found && !CFG.ffmpeg.drawtext;
+      sections.push(h("section", {class: "card sect"}, h("h2", {}, "Text on video"),
+        noDT ? h("div", {class: "errbox"}, "This server's FFmpeg has no drawtext filter, so the text is skipped until FFmpeg is rebuilt with libharfbuzz (the channel still runs).") : null,
+        h("div", {class: "grid2"},
+          field("Text (empty = no text)", txt(t.text, (x) => setT((o) => o.text = x), {placeholder: "e.g. Star Plus HD · www.example.com", maxlength: 500}),
+            !isNew ? "Changing only these words updates the running channel live, without a restart." : null),
+          field("Position", chips([["tl", "Top left"], ["tc", "Top centre"], ["tr", "Top right"], ["bl", "Bottom left"], ["bc", "Bottom centre"], ["br", "Bottom right"]], (k) => (t.pos || "") === k, (k) => { setT((o) => o.pos = k); draw(); }))),
+        h("div", {class: "grid3"},
+          field(`Size: ${t.font_size || 32} px`, h("input", {type: "range", min: 14, max: 96, value: t.font_size || 32, onchange: (e) => { setT((o) => o.font_size = Number(e.target.value)); draw(); }})),
+          field("Colour", chips([["white", "White"], ["yellow", "Yellow"], ["#4ade80", "Green"], ["black", "Black"]], (k) => (t.color || "white") === k, (k) => { setT((o) => o.color = k); draw(); })),
+          h("label", {style: "flex-direction:row;align-items:center;gap:8px;margin-top:24px"}, h("input", {type: "checkbox", checked: t.box, onchange: (e) => setT((o) => o.box = e.target.checked)}), "Dark box behind the text"))));
+    }
     // outputs
     const nvar = isTx() ? ((c ? c.video : (CFG.profiles.find((p) => p.id === ed.profile_id) || {}).video) || []).length : 1;
     const varLabels = isTx() ? ((c ? c.video : (CFG.profiles.find((p) => p.id === ed.profile_id) || {}).video) || []).map((x) => x.height + "p") : ["Source"];
@@ -427,7 +473,7 @@ async function pageEditor(idStr) {
       h("div", {class: "chips"}, [["udp", "+ UDP / multicast"], ["hls", "+ HLS"], ["http_ts", "+ HTTP-TS"], ["srt", "+ SRT"], ["dash", "+ DASH"], ["rtmp", "+ RTMP"], ["jpeg", "+ JPEG preview"], ["more", "+ Other..."]].map(([t, l]) =>
         h("button", {type: "button", class: "chip", onclick: () => { ed.outputs.push({type: t === "more" ? "rtsp" : t, variant: ["hls", "dash", "http_ts"].includes(t) && nvar > 1 ? -1 : 0, ...(t === "jpeg" ? {seconds: 10} : {})}); draw(); schedulePreview(); }}, l)))));
     // advanced
-    sections.push(advanced(ed, c, schedulePreview, draw));
+    sections.push(advanced(ed, c, schedulePreview, draw, true));
     // buttons
     sections.push(h("div", {class: "actions"},
       isNew ? null : h("button", {class: "btn danger", onclick: async () => { if (!confirm(`Delete ${ed.name}?`)) return; try { await post(`/api/streams/${ed.id}`, {}, "DELETE"); toast("Deleted"); location.hash = "#/streams"; } catch (e) { toast(e.message, true); } }}, "Delete"),
@@ -464,7 +510,7 @@ function outHint(type, id) {
     mss: `/stream/${sid}/mss/Manifest`, jpeg: `/stream/${sid}/preview.jpg`, file: "1-hour files in /var/lib/tcpanel/rec"}[type] || "";
 }
 
-function advanced(ed, c, changed, redraw) {
+function advanced(ed, c, changed, redraw, forStream = false) {
   const P = c || null; // profile-level fields only for custom settings
   const ch = (f) => (x) => { f(x); changed(); };
   const flags = ["genpts", "igndts", "discardcorrupt", "nobuffer"];
@@ -482,8 +528,8 @@ function advanced(ed, c, changed, redraw) {
           field("Video sync", select([["", "Auto"], ["cfr", "CFR"], ["vfr", "VFR"], ["passthrough", "Passthrough"]], P.video_sync || "", ch((x) => P.video_sync = x)))),
         h("div", {class: "checks"}, h("label", {}, h("input", {type: "checkbox", checked: P.deinterlace, onchange: (e) => { P.deinterlace = e.target.checked; changed(); }}), "Deinterlace (FTA 1080i/576i)"),
           h("label", {}, h("input", {type: "checkbox", checked: P.subtitle_copy, onchange: (e) => { P.subtitle_copy = e.target.checked; if (P.subtitle_copy && !ed.subtitle_map) ed.subtitle_map = "s:0?"; changed(); }}), "Copy subtitles")),
-        h("h3", {}, "Overlay text"),
-        h("div", {class: "grid4"},
+        forStream ? null : h("h3", {}, "Overlay text"),
+        forStream ? null : h("div", {class: "grid4"},
           field("Text", txt(P.overlay_text?.text, ch((x) => { P.overlay_text = Object.assign({x: 100, y: 100, font_size: 28, color: "white"}, P.overlay_text || {}, {text: x}); if (!x) P.overlay_text = null; }))),
           field("x", num(P.overlay_text?.x, ch((x) => { if (P.overlay_text) P.overlay_text.x = x; }))), field("y", num(P.overlay_text?.y, ch((x) => { if (P.overlay_text) P.overlay_text.y = x; }))),
           field("Font size", num(P.overlay_text?.font_size, ch((x) => { if (P.overlay_text) P.overlay_text.font_size = x; })))),

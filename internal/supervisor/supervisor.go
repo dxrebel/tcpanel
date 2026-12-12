@@ -128,6 +128,7 @@ func (m *Manager) sampleLoop() {
 		}
 		m.mu.Unlock()
 		gp := gpuByPID()
+		tcp := tcpRxByPID()
 		seen := map[int]bool{}
 		for _, c := range chans {
 			c.mu.Lock()
@@ -142,6 +143,9 @@ func (m *Manager) sampleLoop() {
 				continue
 			}
 			now := time.Now()
+			if t := tcp[pid]; t > 0 {
+				rc = t // network input: bytes received on its TCP sockets
+			}
 			cur := procSample{now, ticks, rc, wc}
 			g := gp[pid]
 			c.mu.Lock()
@@ -149,7 +153,9 @@ func (m *Manager) sampleLoop() {
 				dt := now.Sub(p.t).Seconds()
 				if dt > 0 {
 					c.st.CPU = float64(ticks-p.cpuTicks) / clkTck / dt * 100
-					c.st.InKbps = float64(rc-p.rchar) * 8 / dt / 1000
+					if rc >= p.rchar {
+						c.st.InKbps = float64(rc-p.rchar) * 8 / dt / 1000
+					}
 					c.st.OutKbps = float64(wc-p.wchar) * 8 / dt / 1000
 				}
 			}
@@ -185,6 +191,7 @@ func (m *Manager) UpdateConfig(f func(*model.Config) error) error {
 	}
 	m.cfg = next
 	var restart, stop []int
+	var live []string
 	for id, c := range m.chans {
 		ns := next.Stream(id)
 		if ns == nil || !ns.Enabled {
@@ -193,6 +200,16 @@ func (m *Manager) UpdateConfig(f func(*model.Config) error) error {
 		}
 		oldEff, _ := old.Effective(c.getStream())
 		newEff, _ := next.Effective(*ns)
+		if onlyTextChanged(c.getStream(), *ns, oldEff, newEff) {
+			// drawtext re-reads the file: change the text live, no restart
+			path := filepath.Join(m.Env.WorkDir, "stream", strconv.Itoa(id), "overlay.txt")
+			tmp := path + ".tmp"
+			if os.WriteFile(tmp, []byte(newEff.OverlayText.Text), 0o644) == nil && os.Rename(tmp, path) == nil {
+				c.setStream(*ns)
+				live = append(live, ns.Name)
+				continue
+			}
+		}
 		if !sameJSON(c.getStream(), *ns) || !sameJSON(oldEff, newEff) {
 			c.setStream(*ns)
 			c.mu.Lock()
@@ -204,6 +221,9 @@ func (m *Manager) UpdateConfig(f func(*model.Config) error) error {
 	m.mu.Unlock()
 	for _, id := range stop {
 		m.Stop(id)
+	}
+	for _, n := range live {
+		m.Event(false, "%s: text on video changed live", n)
 	}
 	for _, id := range restart {
 		_ = m.Restart(id)
@@ -242,6 +262,37 @@ func (m *Manager) pick(s model.Stream, p model.Profile) (int, model.Profile) {
 		}
 	}
 	return gpu, p
+}
+
+// onlyTextChanged is true when the old and new settings differ only in the
+// words of the overlay text (both have text, everything else equal).
+func onlyTextChanged(os1, ns model.Stream, oe, ne model.Profile) bool {
+	if oe.OverlayText == nil || ne.OverlayText == nil || oe.OverlayText.Text == ne.OverlayText.Text {
+		return false
+	}
+	strip := func(s model.Stream, p model.Profile) (model.Stream, model.Profile) {
+		if s.OverlayText != nil {
+			t := *s.OverlayText
+			t.Text = "x"
+			s.OverlayText = &t
+		}
+		if s.Custom != nil {
+			c := *s.Custom
+			if c.OverlayText != nil {
+				t := *c.OverlayText
+				t.Text = "x"
+				c.OverlayText = &t
+			}
+			s.Custom = &c
+		}
+		t := *p.OverlayText
+		t.Text = "x"
+		p.OverlayText = &t
+		return s, p
+	}
+	a, ap := strip(os1, oe)
+	b, bp := strip(ns, ne)
+	return sameJSON(a, b) && sameJSON(ap, bp)
 }
 
 func sameJSON(a, b any) bool {
