@@ -1,4 +1,5 @@
-Fix for 'No such filter: drawtext' (Star plus).
-- Channels with Overlay text keep running when FFmpeg has no drawtext; the dashboard shows a warning.
-- FFmpeg build script now includes libharfbuzz, so a rebuild brings Overlay text back.
-- Diagnostics report shows drawtext/delogo support.
+Fix for Star plus ('Could not open encoder before EOF').
+- New per-channel Decoder: Auto / GPU / CPU (Edit > Advanced > Input).
+- Auto: when an input breaks GPU decoding ('Impossible to convert between the formats'), the channel switches by itself to CPU decode + GPU encode (one upload per frame; deinterlace, scale and NVENC stay on the GPU).
+- The error box shows the line with the real cause first.
+- Stream details show where the video is decoded (GPU/CPU).
