@@ -1,1 +1,1 @@
-Fix: channels split from one UDP input kept restarting (they stole packets from each other). Now one reader per input shares the packets with all channels. UDP input bitrate is shown.
+Choose the card for every output (HTTP links + only that card answers). Split: list of inputs already in the panel with Rescan/Edit; channels already added are marked and skipped. Fix: one UDP reader even if the card is written differently.
