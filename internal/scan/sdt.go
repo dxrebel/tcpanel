@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -229,8 +230,50 @@ func sdtSection(s []byte, out map[int]Service) {
 // Info is what ReadInfo finds in the raw TS.
 type Info struct {
 	Services  map[int]Service
-	Scrambled map[int]bool // program -> its video/audio packets are scrambled
-	CA        map[int]bool // program -> PMT has a CA descriptor (encrypted service)
+	Scrambled map[int]bool      // program -> its video/audio packets are scrambled
+	CA        map[int]bool      // program -> PMT has a CA descriptor (encrypted service)
+	PMT       map[int]*ProgInfo // program -> PID/codec/language detail (Astra-style)
+}
+
+// ProgInfo is the detail of one program's PMT.
+type ProgInfo struct {
+	PCR   int      `json:"pcr"`
+	Video []ESInfo `json:"video"`
+	Audio []ESInfo `json:"audio"`
+	Other []ESInfo `json:"other"`
+	CAIDs []int    `json:"ca_ids"` // CA_system_id values (06f2, 0944, ...)
+}
+
+// ESInfo is one elementary stream (video/audio/data) of a program.
+type ESInfo struct {
+	PID   int    `json:"pid"`
+	Codec string `json:"codec"`
+	Lang  string `json:"lang,omitempty"`
+}
+
+func streamCodec(t byte) (kind, codec string) {
+	switch t {
+	case 0x01, 0x02:
+		return "video", "MPEG-2"
+	case 0x1b:
+		return "video", "H.264"
+	case 0x24:
+		return "video", "HEVC"
+	case 0x03, 0x04:
+		return "audio", "MP2"
+	case 0x0f:
+		return "audio", "AAC"
+	case 0x11:
+		return "audio", "AAC-LATM"
+	case 0x81, 0x87:
+		return "audio", "AC-3"
+	case 0x06:
+		return "data", "private" // could be AC-3/teletext/subtitle (seen in descriptors)
+	case 0x05:
+		return "data", "private"
+	default:
+		return "data", "type 0x" + strconv.FormatInt(int64(t), 16)
+	}
 }
 
 // ReadInfo reads the TS for `wait`: SDT names, and which programs are
@@ -247,7 +290,7 @@ func ReadInfo(ctx context.Context, rawURL, nicIP string, wait time.Duration) (In
 }
 
 func parseInfo(ctx context.Context, r io.Reader) Info {
-	in := Info{Services: map[int]Service{}, Scrambled: map[int]bool{}, CA: map[int]bool{}}
+	in := Info{Services: map[int]Service{}, Scrambled: map[int]bool{}, CA: map[int]bool{}, PMT: map[int]*ProgInfo{}}
 	br := bufio.NewReaderSize(r, 1<<16)
 	secs := map[int][]byte{}
 	pmtPID := map[int]int{} // pid -> program
@@ -318,16 +361,43 @@ func parseInfo(ctx context.Context, r io.Reader) Info {
 			sdtSection(s, in.Services)
 		case isPMT && s[0] == 0x02 && slen >= 13:
 			prog := int(s[3])<<8 | int(s[4])
+			pi := &ProgInfo{} // rebuilt from this (latest) PMT section, not appended
+			in.PMT[prog] = pi
+			pi.PCR = int(s[8]&0x1F)<<8 | int(s[9])
 			pil := int(s[10]&0x0F)<<8 | int(s[11])
-			if hasCA(s[12:min(12+pil, 3+slen-4)]) {
+			progCA := s[12:min(12+pil, 3+slen-4)]
+			if hasCA(progCA) {
 				in.CA[prog] = true
 			}
+			addCAIDs(pi, progCA)
 			for i := 12 + pil; i+5 <= 3+slen-4; {
+				st := s[i]
 				es := int(s[i+1]&0x1F)<<8 | int(s[i+2])
 				il := int(s[i+3]&0x0F)<<8 | int(s[i+4])
 				esProg[es] = prog
-				if hasCA(s[i+5 : min(i+5+il, 3+slen-4)]) {
+				desc := s[i+5 : min(i+5+il, 3+slen-4)]
+				if hasCA(desc) {
 					in.CA[prog] = true
+				}
+				addCAIDs(pi, desc)
+				kind, codec := streamCodec(st)
+				if c2 := descCodec(desc); c2 != "" { // AC-3/teletext/subtitle via descriptor
+					codec = c2
+					if st == 0x06 {
+						kind = "audio"
+						if c2 == "teletext" || c2 == "subtitle" {
+							kind = "data"
+						}
+					}
+				}
+				e := ESInfo{PID: es, Codec: codec, Lang: descLang(desc)}
+				switch kind {
+				case "video":
+					pi.Video = append(pi.Video, e)
+				case "audio":
+					pi.Audio = append(pi.Audio, e)
+				default:
+					pi.Other = append(pi.Other, e)
 				}
 				i += 5 + il
 			}
@@ -348,6 +418,49 @@ func hasCA(desc []byte) bool {
 		}
 	}
 	return false
+}
+
+// addCAIDs collects CA_system_id values from CA descriptors (tag 0x09).
+func addCAIDs(pi *ProgInfo, desc []byte) {
+	for d := 0; d+2 <= len(desc); d += 2 + int(desc[d+1]) {
+		if desc[d] == 0x09 && int(desc[d+1]) >= 2 && d+4 <= len(desc) {
+			id := int(desc[d+2])<<8 | int(desc[d+3])
+			dup := false
+			for _, x := range pi.CAIDs {
+				if x == id {
+					dup = true
+				}
+			}
+			if !dup {
+				pi.CAIDs = append(pi.CAIDs, id)
+			}
+		}
+	}
+}
+
+// descLang reads the ISO-639 language descriptor (tag 0x0A).
+func descLang(desc []byte) string {
+	for d := 0; d+2 <= len(desc); d += 2 + int(desc[d+1]) {
+		if desc[d] == 0x0A && int(desc[d+1]) >= 3 && d+5 <= len(desc) {
+			return strings.ToLower(strings.TrimSpace(string(desc[d+2 : d+5])))
+		}
+	}
+	return ""
+}
+
+// descCodec spots AC-3, teletext and subtitle streams carried on type 0x06.
+func descCodec(desc []byte) string {
+	for d := 0; d+2 <= len(desc); d += 2 + int(desc[d+1]) {
+		switch desc[d] {
+		case 0x6a, 0x7a: // AC-3 / enhanced AC-3 descriptor
+			return "AC-3"
+		case 0x56:
+			return "teletext"
+		case 0x59:
+			return "subtitle"
+		}
+	}
+	return ""
 }
 
 // dvbText decodes DVB strings: an optional character table byte first.

@@ -724,6 +724,12 @@ func (s *Server) scanInput(w http.ResponseWriter, r *http.Request) {
 					}
 				}
 				p.Scrambled, p.Encrypted = info.Scrambled[p.Number], info.CA[p.Number]
+				if pm := info.PMT[p.Number]; pm != nil {
+					p.PMT = pm
+					for _, id := range pm.CAIDs {
+						p.CAS = append(p.CAS, fmt.Sprintf("%04x", id))
+					}
+				}
 			}
 		}
 	}

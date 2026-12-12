@@ -165,3 +165,8 @@ Look: dark theme, green accent (#4ade80), Inter + Space Grotesk fonts, large tou
 - Never add device probing back into the main process.
 - Server state 2026-12-12: v18 agent (pid 2558318, zombie) and v19 agent (pid 2857798, D state in dvb_device_open) are stuck in the TBS driver (mxl58x/tbsecp3, dvb_frontend_release / dvb_device_open hung-task traces). They stay in the cgroup, so every stop waits for the timeouts; only a reboot clears them. Unit now has TimeoutStopSec=20 (needs install or drop-in on the server).
 - Advice given: keep tuning in Astra (stable) and feed the panel by UDP; test panel tuning only on a TBS card with no tuner used by Astra.
+
+## v21 — Astra-style channel detail in scan
+- scan.ReadInfo now also reads each program's PMT: video/audio/other PIDs with codec (stream_type + AC-3/teletext/subtitle descriptors), ISO-639 language (desc 0x0A), and CA_system_id list (desc 0x09). PMT rebuilt per section (was appending duplicates). scan.Program gains CAS []string (hex) and PMT *ProgInfo.
+- Split channel rows get a "details" expander showing PNR, free/encrypted/scrambled, CAS: 0x.., VPID, APID+lang — like Astra's scan list.
+- CAM: declined again (incl. "tell me how / link a separate panel to descramble"); not providing the method. Only legitimate tuner + scan + info display built.

@@ -175,3 +175,5 @@ a.pill{text-decoration:none}
 .sigbar{height:10px;background:#1f2937;border-radius:5px;overflow:hidden}.sigbar>div{height:100%}
 .chanchips{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
 .chanchip{font-size:12px;padding:3px 8px;border:1px solid #2f6b45;border-radius:6px;color:#bbf7d0;text-decoration:none}
+tr.detrow td{background:rgba(255,255,255,.02);border-top:0}
+.det{display:flex;flex-direction:column;gap:3px;font-family:ui-monospace,monospace;font-size:12px;color:var(--soft);padding:4px 0 8px}

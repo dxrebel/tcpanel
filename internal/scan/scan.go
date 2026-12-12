@@ -46,6 +46,9 @@ type Program struct {
 	// panel cannot play it). Encrypted: the PMT announces conditional access.
 	Scrambled bool `json:"scrambled"`
 	Encrypted bool `json:"encrypted"`
+	// Astra-style detail from the PMT (filled for UDP/DVB scans)
+	CAS []string  `json:"cas,omitempty"` // CA system ids as hex, e.g. "06f2"
+	PMT *ProgInfo `json:"pmt,omitempty"`
 }
 
 type Result struct {

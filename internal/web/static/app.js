@@ -825,6 +825,7 @@ async function pageSplit(params) {
   let res = null, sel = new Set(), scanning = false, stopCount = null;
   st.out = "udp";                     // default output for every channel
   const rowOut = {}, rowName = {};     // per-channel output and name
+  const det = new Set();               // channels whose PMT detail is open
   const OUTS = [["udp", "UDP (unicast / multicast)"], ["http_ts", "HTTP-TS (/stream/<id>/index.ts)"], ["hls", "HLS (index.m3u8)"], ["http_ts+hls", "HTTP-TS + HLS"]];
   const outOf = (p) => rowOut[p.program] || st.out;
   const nameOf = (p) => (rowName[p.program] ?? (p.name || `Program ${p.program}`));
@@ -906,6 +907,17 @@ async function pageSplit(params) {
           st.outNic ? `HTTP links use ${st.outNic}; only that card answers.` : null),
         h("label", {}, "Protection", h("a", {href: "#/network", style: "padding-top:12px"}, "Network cards and protection"))));
   }
+  // detailLines: Astra-style PMT detail of one channel
+  function detailLines(p) {
+    const out = [];
+    out.push(`PNR ${p.program}` + (p.scrambled ? "  ·  scrambled" : p.encrypted ? "  ·  encrypted (CAS)" : "  ·  free"));
+    if (p.cas && p.cas.length) out.push("CAS: " + p.cas.map((x) => "0x" + x).join(", "));
+    const pmt = p.pmt || {};
+    (pmt.video || []).forEach((e) => out.push(`VPID ${e.pid}  ${e.codec}`));
+    (pmt.audio || []).forEach((e) => out.push(`APID ${e.pid}  ${e.codec}${e.lang ? " " + e.lang : ""}`));
+    (pmt.other || []).forEach((e) => out.push(`PID ${e.pid}  ${e.codec}${e.lang ? " " + e.lang : ""}`));
+    return out;
+  }
   function drawList() {
     if (!res) { list.replaceChildren(h("h2", {}, "Channels found"), h("div", {class: "mute"}, "Scan an input to see its channels.")); foot.replaceChildren(); return; }
     const udpOrder = res.programs.filter((p) => sel.has(p.program) && outOf(p) === "udp").map((p) => p.program);
@@ -926,16 +938,19 @@ async function pageSplit(params) {
       h("div", {class: "tablewrap"}, h("table", {class: "t", style: "min-width:1150px"}, h("thead", {}, h("tr", {},
         h("th", {}, tick(allOn, (v) => { res.programs.forEach((p) => (v ? sel.add(p.program) : sel.delete(p.program))); drawTop(); drawList(); }, "Select all")),
         ...["Status", "Channel name", "Program", "Video", "Audio", "Bitrate", "Lost", "Output", "Address"].map((x) => h("th", {}, x)))),
-        h("tbody", {}, res.programs.map((p) => { const on = sel.has(p.program);
-          return h("tr", {class: on ? "" : "dim"},
+        h("tbody", {}, res.programs.flatMap((p) => { const on = sel.has(p.program); const open = det.has(p.program);
+          const rows = [h("tr", {class: on ? "" : "dim"},
             h("td", {}, tick(on, (v) => { v ? sel.add(p.program) : sel.delete(p.program); drawTop(); drawList(); })),
             h("td", {}, livePill(p), ex(p) ? h("div", {style: "margin-top:6px"}, h("a", {class: "pill warn", href: `#/stream/${ex(p).s.id}`, title: ex(p).why}, `Already added · #${ex(p).s.id}`)) : null),
             h("td", {style: "min-width:200px"}, txt(nameOf(p), (x) => { rowName[p.program] = x; }, {placeholder: `Program ${p.program}`}),
-              p.provider ? h("div", {class: "sub"}, p.provider) : null),
+              p.provider ? h("div", {class: "sub"}, p.provider) : null,
+              detailLines(p).length ? h("a", {class: "small", style: "cursor:pointer;color:var(--accent)", onclick: () => { open ? det.delete(p.program) : det.add(p.program); drawList(); }}, open ? "hide details" : "details") : null),
             h("td", {class: "mono small"}, p.program), h("td", {}, p.video), h("td", {}, p.audio),
             h("td", {}, p.kbps ? kbps(p.kbps) : "-"), h("td", {}, h("span", {class: "pill " + (p.lost ? "warn" : "live")}, p.lost ? p.lost + " lost" : "0")),
             h("td", {style: "min-width:190px"}, select(OUTS, outOf(p), (x) => { rowOut[p.program] = x; drawTop(); drawList(); }, {disabled: !on})),
-            h("td", {class: "mono small"}, on ? addr(p) : h("span", {class: "mute"}, "Not imported")));
+            h("td", {class: "mono small"}, on ? addr(p) : h("span", {class: "mute"}, "Not imported")))];
+          if (open) rows.push(h("tr", {class: "detrow"}, h("td"), h("td", {colspan: 8}, h("div", {class: "det"}, detailLines(p).map((l) => h("div", {}, l))))));
+          return rows;
         })))),
       h("p", {class: "small mute"}, `Measured for ${res.seconds_measured} seconds. Names come from the stream's SDT; type your own where it is empty.` +
         (exc.size && [...exc.values()].some(Boolean) ? " Channels marked \"Already added\" are left out; tick one only if you really want a second copy." : "")));
