@@ -1,9 +1,12 @@
-# Push a tag like v7 -> GitHub builds the agent and publishes a release
-# with tcpanel-agent-linux-amd64 + .sha256 (what the panel's Update button needs).
+# Push to the "release" branch with a new VERSION file (e.g. v8) and
+# RELEASE_NOTES.md -> GitHub builds the agent and publishes that release with
+# tcpanel-agent-linux-amd64 + .sha256 (what the panel's Update button needs).
+# Skips when a release with that tag already exists (e.g. made by hand).
 name: release
 on:
   push:
-    tags: ["v*"]
+    branches: ["release"]
+    paths: ["VERSION"]
 permissions:
   contents: write
 jobs:
@@ -18,7 +21,8 @@ jobs:
         run: go vet ./... && go test ./internal/detect/
       - name: Build
         run: |
-          TAG="${GITHUB_REF_NAME}"
+          TAG="$(tr -d ' \n' < VERSION)"
+          echo "TAG=${TAG}" >> "$GITHUB_ENV"
           mkdir -p dist
           CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w -X main.version=${TAG}" -o dist/tcpanel-agent-linux-amd64 ./cmd/agent
           test "$(dist/tcpanel-agent-linux-amd64 version)" = "${TAG}"
@@ -27,6 +31,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          NOTES="$(git tag -l --format='%(contents)' "${GITHUB_REF_NAME}")"
-          [ -n "$NOTES" ] || NOTES="tcpanel ${GITHUB_REF_NAME}"
-          gh release create "${GITHUB_REF_NAME}" dist/tcpanel-agent-linux-amd64 dist/tcpanel-agent-linux-amd64.sha256 --title "${GITHUB_REF_NAME}" --notes "$NOTES"
+          if gh release view "${TAG}" >/dev/null 2>&1; then echo "release ${TAG} exists, skipping"; exit 0; fi
+          NOTES="tcpanel ${TAG}"
+          [ -f RELEASE_NOTES.md ] && NOTES="$(cat RELEASE_NOTES.md)"
+          gh release create "${TAG}" dist/tcpanel-agent-linux-amd64 dist/tcpanel-agent-linux-amd64.sha256 --target "${GITHUB_SHA}" --title "${TAG}" --notes "$NOTES"
