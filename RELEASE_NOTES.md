@@ -1,1 +1,1 @@
-DVB scan now shows the real reason when it fails (from ffprobe and the tuner), and logs it, so we can see what went wrong.
+DVB scan fixed: it reads the transponder directly instead of ffprobe (which was getting killed on the live stream). Channels, names, PIDs and bitrate now appear.
