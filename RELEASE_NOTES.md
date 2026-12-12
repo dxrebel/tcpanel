@@ -1,1 +1,1 @@
-DVB page opens instantly: tuner cards are read in the background; a slow tuner driver no longer blocks the page.
+Fix: panel went down when the DVB page probed the tuner cards (TBS driver hang). The panel no longer opens tuners itself; tuning runs in a separate small process, so a stuck tuner cannot stop the panel or the channels.
