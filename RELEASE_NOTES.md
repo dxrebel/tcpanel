@@ -1,4 +1,5 @@
-Bitrate and CPU graph.
-- Bitrate column now shows IN (from the source) and OUT (what the channel sends, measured on HTTP-TS). The 4.2-4.5 Mbps seen before was the input.
-- Stream details show the profile target (video + audio) to compare with the measured output (+5-8% MPEG-TS overhead is normal).
-- CPU card: one coloured line per thread (80 colours) plus a white total line; hover a thread label to light up its line.
+XAccel-style menu and stream settings.
+- New grouped menu like XAccel: SYSTEM, SERVER, STREAM, PROFILE, DVB, CAM, VOD, PROXY, CATEGORY, NGINX, FILE, USER, BOUQUET, PACKAGE, ACCOUNT, TOOLS, SETTINGS (phase-2 parts marked 'soon').
+- Stream settings in XAccel order: Stream ID, name, category, bouquets, URL #1..n with Probe and input settings (user agent, headers, proxy, timeout), format flags, sleep schedule, timeshift, restart and stop schedules, direct source, stream on demand, rate emulation.
+- Categories and Bouquets pages.
+- Changing name, category, bouquets or schedules no longer restarts the channel.
