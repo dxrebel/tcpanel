@@ -1,1 +1,1 @@
-DVB tuners now have their own page: open a tuner, see its live signal, scan it and add its channels right there — separate from the Input/Split page. Channel list shows Astra-style detail (program, CAS, PIDs, language).
+Tuner list now shows the real card model (TBS 6904/6909) and whether each tuner is Available or Taken (used by Astra). Signal column shows lock, signal, quality and BER.
