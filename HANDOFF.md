@@ -116,3 +116,9 @@ Look: dark theme, green accent (#4ade80), Inter + Space Grotesk fonts, large tou
 - Root helper: `tcpanel-agent remote` via tcpanel-remote.path watching /var/lib/tcpanel/remote/request (panel only writes check/install/diag). Token + repo in /etc/tcpanel/update.env (root 0600) set by `sudo tcpanel-agent remote-setup`. Install checks the .sha256 of the release and that the binary prints the release tag on `version`, backs up the old binary to /var/lib/tcpanel-remote/backup, then restarts tcpanel-agent.
 - Release format for Claude to publish: tag vN, assets `tcpanel-agent-linux-amd64` (built with -X main.version=vN) and `tcpanel-agent-linux-amd64.sha256`.
 - Waiting for the person: connect GitHub in claude.ai, create a private repo, make a fine-grained token (that repo only: Contents read, Issues read+write), install Claude in Chrome.
+
+## Progress (2026-12-12, v7/v8)
+- Code lives in private repo dxrebel/tcpanel (branch main). Releases: `deploy/make-release.sh vN "notes"` pushes main + the `release` branch; .github/workflows/release.yml builds and publishes the release (this session cannot create releases or push tags directly; the person allowed the workflow route).
+- v7 was published by hand by the person and installed through the panel's Update button: the update system works end to end, token OK.
+- First diagnostics issue (#1) showed the "Star plus" error: `No such filter: 'drawtext'`. Our FFmpeg 7.1.1 build lacked libharfbuzz, which drawtext needs since FFmpeg 6.1. Server: Ubuntu 20.04.6, driver 535.230.02, GPU0 RTX 2070 SUPER, GPU1 GTX 1080 Ti (XUI uses ~11 NVENC sessions on it). Cards: enp129s0f0 192.168.22.39, enp129s0f1 103.76.111.178 (public).
+- v8: caps detect drawtext/delogo; overlay text is skipped with a warning when drawtext is missing (channel keeps running); build script adds libharfbuzz-dev + --enable-libharfbuzz and restarts the agent after a rebuild.

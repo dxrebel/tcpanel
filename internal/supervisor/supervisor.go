@@ -69,6 +69,7 @@ type Manager struct {
 	chans   map[int]*channel
 	evMu    sync.Mutex
 	events  []Event
+	warned  map[int]bool // streams already warned about skipped overlay text
 }
 
 type Event struct {
@@ -212,6 +213,19 @@ func (m *Manager) pick(s model.Stream, p model.Profile) (int, model.Profile) {
 	gpu := -1
 	if caps.GPUUsable() {
 		gpu = ffcmd.PickGPU(s.GPU, ffcmd.QueryGPUs(), m.assigned())
+	}
+	if p.OverlayText != nil && p.OverlayText.Text != "" && !caps.Drawtext {
+		p.OverlayText = nil
+		if m.warned == nil {
+			m.warned = map[int]bool{}
+		}
+		if !m.warned[s.ID] {
+			m.warned[s.ID] = true
+			m.Event(true, "%s: overlay text skipped, this FFmpeg has no drawtext filter", s.Name)
+		}
+	}
+	if p.Delogo != nil && !caps.Delogo {
+		p.Delogo = nil
 	}
 	if !caps.FDKAAC {
 		p.Audio = append([]model.AudioEncoder(nil), p.Audio...)

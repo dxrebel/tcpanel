@@ -792,7 +792,7 @@ async function pageUpdates() {
       h("div", {class: "grid3"}, stat("Running version", r.running || "?", ""), stat("Newest on GitHub", s.latest || "-", s.time && s.time !== "0001-01-01T00:00:00Z" ? "checked " + new Date(s.time).toLocaleString() : "not checked yet"),
         stat("Repo", s.repo || "not set", s.configured ? "updates set up" : "run remote-setup on the server")),
       !s.configured ? h("div", {class: "errbox"}, "Updates are not set up yet. On the server run: sudo tcpanel-agent remote-setup  (it asks for the GitHub repo and a read-only token)") : null,
-      s.message ? h("div", {class: s.state === "error" ? "errbox" : "okbox"}, s.message, s.diag_url ? h("span", {}, " ", h("a", {href: s.diag_url, target: "_blank", rel: "noopener"}, "Open issue")) : null) : null,
+      s.message ? h("div", {class: s.state === "error" ? "errbox" : "okbox"}, s.message, s.diag_url && s.state === "diag_sent" ? h("span", {}, " ", h("a", {href: s.diag_url, target: "_blank", rel: "noopener"}, "Open issue")) : null) : null,
       s.notes && s.update_available ? h("div", {}, h("div", {class: "small mute"}, "What is new in " + s.latest), h("pre", {class: "cmd", style: "max-height:220px"}, s.notes)) : null,
       h("div", {class: "actions", style: "justify-content:flex-start"},
         h("button", {class: "btn", onclick: () => act("check")}, "Check for update"),

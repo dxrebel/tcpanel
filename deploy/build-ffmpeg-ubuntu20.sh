@@ -29,7 +29,7 @@ apt-get install -y software-properties-common
 add-apt-repository -y multiverse   # libfdk-aac lives here
 apt-get update
 apt-get install -y build-essential pkg-config git nasm yasm clang curl \
-  libx264-dev libx265-dev libmp3lame-dev libfdk-aac-dev libfreetype6-dev libfontconfig1-dev \
+  libx264-dev libx265-dev libmp3lame-dev libfdk-aac-dev libfreetype6-dev libfontconfig1-dev libharfbuzz-dev \
   libsrt-dev libssl-dev libzvbi-dev fonts-dejavu-core
 
 mkdir -p "$SRC" && cd "$SRC"
@@ -43,11 +43,12 @@ export PKG_CONFIG_PATH=/usr/local/lib/pkgconfig:${PKG_CONFIG_PATH:-}
   --enable-gpl --enable-nonfree --enable-version3 \
   --enable-ffnvcodec --enable-cuda-llvm --enable-cuvid --enable-nvenc --enable-nvdec \
   --enable-libx264 --enable-libx265 --enable-libmp3lame --enable-libfdk-aac \
-  --enable-libfreetype --enable-libfontconfig --enable-libsrt --enable-openssl --enable-libzvbi \
+  --enable-libfreetype --enable-libfontconfig --enable-libharfbuzz --enable-libsrt --enable-openssl --enable-libzvbi \
   --disable-doc --disable-ffplay
 make -j"$(nproc)"
 make install
 
-"$PREFIX/bin/ffmpeg" -hide_banner -filters | grep -E "scale_cuda|yadif_cuda|overlay_cuda"
+"$PREFIX/bin/ffmpeg" -hide_banner -filters | grep -E "scale_cuda|yadif_cuda|overlay_cuda| drawtext | delogo "
 "$PREFIX/bin/ffmpeg" -hide_banner -encoders | grep -E "h264_nvenc|hevc_nvenc|libfdk_aac"
 echo ">> done: $PREFIX/bin/ffmpeg"
+systemctl is-active --quiet tcpanel-agent && systemctl restart tcpanel-agent && echo ">> tcpanel-agent restarted to use the new FFmpeg" || true

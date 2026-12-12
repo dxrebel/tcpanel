@@ -77,7 +77,7 @@ func (s *Server) diagReport() string {
 		w("disk free in %s: %.1f GB", s.Mgr.Env.WorkDir, float64(fs.Bavail)*float64(fs.Bsize)/1e9)
 	}
 	c := ffcmd.Probe(s.Mgr.FFmpeg)
-	w("\n== FFmpeg\npath: %s  found: %v\n%s\nnvenc: %v  hevc_nvenc: %v  cuda filters: %v  libfdk_aac: %v\nproblem: %s", c.Path, c.Found, c.Version, c.NVENC, c.HEVCNVENC, c.CUDAFilters, c.FDKAAC, c.Problem)
+	w("\n== FFmpeg\npath: %s  found: %v\n%s\nnvenc: %v  hevc_nvenc: %v  cuda filters: %v  libfdk_aac: %v  drawtext: %v  delogo: %v\nproblem: %s", c.Path, c.Found, c.Version, c.NVENC, c.HEVCNVENC, c.CUDAFilters, c.FDKAAC, c.Drawtext, c.Delogo, c.Problem)
 	drv, _ := exec.Command("nvidia-smi", "--query-gpu=driver_version", "--format=csv,noheader").Output()
 	w("\n== GPUs (driver %s)", strings.TrimSpace(strings.Split(string(drv)+"\n", "\n")[0]))
 	for _, g := range ffcmd.QueryGPUs() {

@@ -15,6 +15,8 @@ type Caps struct {
 	HEVCNVENC   bool   `json:"hevc_nvenc"`   // hevc_nvenc
 	CUDAFilters bool   `json:"cuda_filters"` // scale_cuda + overlay_cuda + yadif_cuda
 	FDKAAC      bool   `json:"libfdk_aac"`
+	Drawtext    bool   `json:"drawtext"` // overlay text (needs libfreetype + libharfbuzz)
+	Delogo      bool   `json:"delogo"`
 	Problem     string `json:"problem,omitempty"`
 }
 
@@ -45,12 +47,16 @@ func Probe(path string) Caps {
 	c.NVENC = strings.Contains(e, " h264_nvenc ")
 	c.HEVCNVENC = strings.Contains(e, " hevc_nvenc ")
 	c.FDKAAC = strings.Contains(e, " libfdk_aac ")
+	c.Drawtext = strings.Contains(f, " drawtext ")
+	c.Delogo = strings.Contains(f, " delogo ")
 	c.CUDAFilters = strings.Contains(f, " scale_cuda ") && strings.Contains(f, " overlay_cuda ") && strings.Contains(f, " yadif_cuda ")
 	switch {
 	case !c.NVENC:
 		c.Problem = "This FFmpeg has no NVENC (h264_nvenc). GPU channels run on the CPU. Build ours with deploy/build-ffmpeg-ubuntu20.sh."
 	case !c.CUDAFilters:
 		c.Problem = "This FFmpeg has NVENC but no CUDA filters (scale_cuda, overlay_cuda, yadif_cuda). GPU channels run on the CPU. Build ours with deploy/build-ffmpeg-ubuntu20.sh."
+	case !c.Drawtext:
+		c.Problem = "This FFmpeg has no drawtext filter, so 'Overlay text' is skipped (channels still run). Rebuild FFmpeg with libharfbuzz (see deploy/build-ffmpeg-ubuntu20.sh)."
 	}
 	caps[path] = c
 	return c
