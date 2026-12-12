@@ -189,3 +189,9 @@ Look: dark theme, green accent (#4ade80), Inter + Space Grotesk fonts, large tou
 - Probe child now reads FE_GET_INFO name (O_RDONLY, already open) -> real model "TurboSight TBS 6904/6909 DVB-S/S2". Device view uses it.
 - Adapter dropdown grouped <optgroup> Available / Taken (do not pick), each option labelled with model + "used by Astra"/"in the panel". select() helper now supports ["group",label,opts].
 - Device table signal column shows S/Q/ber/unc/LOCK.
+
+## v26 — fix tuner probe (was timing out) + model from sysfs
+- v25 probe opened 32 tuners sequentially in one 8 s child → never finished → no model, all "Available". Now RunProbe probes all adapters CONCURRENTLY and prints whatever answered within 4 s (partial OK); ProbeAll returns ok on partial so a few hung tuners don't blank the UI.
+- Probe is now READ-ONLY only (no O_RDWR). Busy = frontend is locked (Astra tuned it) or EBUSY; Free = opens read-only and not locked. Avoids the write-open/close path that hangs the TBS driver and cannot disturb Astra.
+- Model also read from /sys/.../subsystem_device (TBS 6904/6909) with no device open, so the model shows even if the probe stalls.
+- Caveat: if read-only open also hangs on this TBS driver, probe stalls (banner shown, panel safe) and busy/free can't be read; model still shows from sysfs. User's Astra already lists which adapters are taken (0,1,4,5,6,7,...).

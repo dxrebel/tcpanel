@@ -6,79 +6,108 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"sync"
 	"syscall"
 	"time"
 	"unsafe"
 )
 
-// Probe is the live state of one tuner, read without tuning it.
+// Probe is the live state of one tuner, read WITHOUT tuning it.
 type Probe struct {
 	Adapter int    `json:"adapter"`
-	Name    string `json:"name"` // real model from the tuner, e.g. "TurboSight TBS 6909 DVB-S/S2"
-	Free    bool   `json:"free"` // the panel could tune it (no RW owner)
-	Busy    bool   `json:"busy"` // another program (Astra) holds it
+	Name    string `json:"name"` // real model, e.g. "TurboSight TBS 6909 DVB-S/S2"
+	Free    bool   `json:"free"` // open read-only worked and nothing is locked on it
+	Busy    bool   `json:"busy"` // another program (Astra) is tuned to it, or holds it
 	Signal  bool   `json:"has_signal"`
 	Stats   Stats  `json:"stats"`
 	StatsOK bool   `json:"stats_ok"`
 }
 
-// probeOne reads one adapter. A read-only open works even while Astra tunes
-// the card, so the signal shows; a read-write open tells free vs busy.
+// probeOne reads one adapter READ-ONLY only. A read-only open works while
+// Astra tunes the card, and never takes the tuner for writing, so it cannot
+// disturb Astra and avoids the write-open/close path that hangs this driver.
+// If the tuner is locked, another program is using it (Busy); if it opens but
+// is not locked, it is Free; EBUSY means a program holds it exclusively.
 func probeOne(n int) Probe {
 	p := Probe{Adapter: n}
 	fe := "/dev/dvb/adapter" + strconv.Itoa(n) + "/frontend0"
-	locked := false
-	if f, err := os.OpenFile(fe, os.O_RDONLY|syscall.O_NONBLOCK, 0); err == nil {
-		var info [168]byte
-		if ioctl(int(f.Fd()), feGetInfo, uintptr(unsafe.Pointer(&info[0]))) == nil {
-			i := 0
-			for i < 128 && info[i] != 0 {
-				i++
-			}
-			p.Name = string(info[:i])
+	f, err := os.OpenFile(fe, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		if errors.Is(err, syscall.EBUSY) {
+			p.Busy = true
 		}
-		var status uint32
-		if ioctl(int(f.Fd()), feReadStatus, uintptr(unsafe.Pointer(&status))) == nil {
-			p.Stats = readStats(int(f.Fd()))
-			p.StatsOK = true
-			p.Signal = status&(hasSignal|hasLock) != 0
-			locked = status&hasLock != 0
-		}
-		f.Close()
-	}
-	if locked {
-		p.Busy = true // it is locked to a transponder: another program is using it; do not open it read-write
 		return p
 	}
-	// no lock: safe to test whether we could tune it
-	if f, err := os.OpenFile(fe, os.O_RDWR|syscall.O_NONBLOCK, 0); err != nil {
-		p.Busy = errors.Is(err, syscall.EBUSY)
+	defer f.Close()
+	var info [168]byte
+	if ioctl(int(f.Fd()), feGetInfo, uintptr(unsafe.Pointer(&info[0]))) == nil {
+		i := 0
+		for i < 128 && info[i] != 0 {
+			i++
+		}
+		p.Name = string(info[:i])
+	}
+	var status uint32
+	if ioctl(int(f.Fd()), feReadStatus, uintptr(unsafe.Pointer(&status))) == nil {
+		p.Stats = readStats(int(f.Fd()))
+		p.StatsOK = true
+		p.Signal = status&(hasSignal|hasLock) != 0
+		if status&hasLock != 0 {
+			p.Busy = true // locked to a transponder: a program (Astra) is using it
+		} else {
+			p.Free = true
+		}
 	} else {
 		p.Free = true
-		f.Close()
 	}
 	return p
 }
 
-// RunProbe is the "dvb-probe" subcommand: probe every adapter, print JSON,
-// exit. It runs as a short-lived child so a driver hang cannot stop the panel.
+// RunProbe is the "dvb-probe" subcommand: probe every adapter CONCURRENTLY
+// (so one slow tuner does not hold up the rest), print whatever answered
+// within the deadline as JSON, and exit. It runs as a short-lived child so a
+// driver that hangs cannot stop the panel.
 func RunProbe(args []string) error {
 	dirs, _ := filepath.Glob("/dev/dvb/adapter*")
-	var out []Probe
+	var nums []int
 	for _, d := range dirs {
-		m := reAdapter.FindStringSubmatch(d)
-		if m == nil {
-			continue
+		if m := reAdapter.FindStringSubmatch(d); m != nil {
+			n, _ := strconv.Atoi(m[1])
+			nums = append(nums, n)
 		}
-		n, _ := strconv.Atoi(m[1])
-		out = append(out, probeOne(n))
 	}
-	return json.NewEncoder(os.Stdout).Encode(out)
+	ch := make(chan Probe, len(nums))
+	var wg sync.WaitGroup
+	for _, n := range nums {
+		wg.Add(1)
+		go func(n int) { defer wg.Done(); ch <- probeOne(n) }(n)
+	}
+	go func() { wg.Wait(); close(ch) }()
+	out := map[int]Probe{}
+	deadline := time.After(4 * time.Second)
+	for {
+		select {
+		case p, ok := <-ch:
+			if !ok {
+				return emit(out)
+			}
+			out[p.Adapter] = p
+		case <-deadline:
+			return emit(out) // print what answered; hung opens are left out
+		}
+	}
 }
 
-// ProbeAll runs the probe in a child process with a time limit. If the child
-// hangs in the driver it is abandoned and ok=false is returned, so the caller
-// can stop probing instead of piling up stuck children.
+func emit(out map[int]Probe) error {
+	list := make([]Probe, 0, len(out))
+	for _, p := range out {
+		list = append(list, p)
+	}
+	return json.NewEncoder(os.Stdout).Encode(list)
+}
+
+// ProbeAll runs the probe in a child process with a time limit. It returns
+// ok=true even on a partial result, so a few hung tuners do not blank the UI.
 func ProbeAll(self string, limit time.Duration) (map[int]Probe, bool) {
 	out, ok := probeChild(self, limit)
 	if !ok {

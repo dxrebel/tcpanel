@@ -25,17 +25,15 @@ func List() []Device {
 			continue
 		}
 		dev := Device{Adapter: n, Present: true, Name: "DVB tuner"}
-		if link, err := os.Readlink(filepath.Join("/sys/class/dvb", "dvb"+m[1]+".frontend0", "device")); err == nil {
-			pci := filepath.Base(link)
-			dev.Card = strings.TrimPrefix(pci, "0000:")
-			base := filepath.Join("/sys/class/dvb", "dvb"+m[1]+".frontend0", "device")
-			if v, _ := os.ReadFile(filepath.Join(base, "vendor")); strings.TrimSpace(string(v)) == "0x6253" {
-				dev.Name = "TBS tuner"
-			}
-			if sd, err := os.ReadFile(filepath.Join(base, "subsystem_device")); err == nil {
-				if id, err := strconv.ParseInt(strings.TrimSpace(strings.TrimPrefix(string(sd), "0x")), 16, 32); err == nil && dev.Name == "TBS tuner" {
-					dev.Name = "TBS " + strconv.FormatInt(id, 16)
-				}
+		base := filepath.Join("/sys/class/dvb", "dvb"+m[1]+".frontend0", "device")
+		if link, err := os.Readlink(base); err == nil {
+			dev.Card = strings.TrimPrefix(filepath.Base(link), "0000:")
+		}
+		// model from the PCI subsystem id (works without opening the tuner)
+		if sd, err := os.ReadFile(filepath.Join(base, "subsystem_device")); err == nil {
+			id := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(string(sd)), "0x"))
+			if len(id) == 4 && (id[0] == '6') { // TBS models: 6904, 6909, 6903...
+				dev.Name = "TBS " + id
 			}
 		}
 		out = append(out, dev)
