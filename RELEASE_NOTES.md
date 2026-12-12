@@ -1,5 +1,5 @@
-Real fix for Star plus (v9 was released without its code, sorry).
-- GPU decoding now uses 1 decoder thread: fixes 'cuvidCreateDecoder failed ... more than 32 decode surfaces' that broke NVDEC on 1080i inputs.
-- Per-channel Decoder Auto / GPU / CPU (Edit > Advanced > Input); Auto switches a channel to CPU decode + GPU encode if GPU decoding still fails.
-- Error box shows the line with the real cause first.
-- Stream details show where the video is decoded.
+Dashboard CPU card and live text.
+- CPU card: model, sockets/cores/threads, total %, live graph (3 minutes), one bar per thread, RAM and load.
+- Stream CPU % is 'of one thread' (like top); details show the share of the whole server.
+- Bitrate now works for HTTP/HLS/RTMP inputs (was 0 kbps).
+- New 'Text on video' section per channel: text, 6 positions, size, colour, dark box. Changing only the words updates the running channel live, no restart. Needs FFmpeg with drawtext (rebuild with libharfbuzz).
