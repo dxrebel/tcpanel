@@ -195,3 +195,8 @@ Look: dark theme, green accent (#4ade80), Inter + Space Grotesk fonts, large tou
 - Probe is now READ-ONLY only (no O_RDWR). Busy = frontend is locked (Astra tuned it) or EBUSY; Free = opens read-only and not locked. Avoids the write-open/close path that hangs the TBS driver and cannot disturb Astra.
 - Model also read from /sys/.../subsystem_device (TBS 6904/6909) with no device open, so the model shows even if the probe stalls.
 - Caveat: if read-only open also hangs on this TBS driver, probe stalls (banner shown, panel safe) and busy/free can't be read; model still shows from sysfs. User's Astra already lists which adapters are taken (0,1,4,5,6,7,...).
+
+## 1.27 — version scheme 1.xx; reveal tuner PCI ids
+- Version numbering switched to 1.xx (user request). Update compares tag != current (string), so the jump from v26 to 1.27 works.
+- List(): model from sysfs subsystem id -> "TBS 6904/6909"; if unknown, Name shows "DVB tuner [subvendor:subdevice]" so the raw id is visible in the UI and can be mapped. Reads subsystem_vendor/subsystem_device/device.
+- Still open: on this TBS driver, reading Astra's busy tuners may hang even read-only; then the probe stalls (banner) and busy/free is unknown, but the model now shows from sysfs. Need one dump of /sys/class/dvb/dvbN.frontend0/device/{subsystem_vendor,subsystem_device} to confirm mapping.

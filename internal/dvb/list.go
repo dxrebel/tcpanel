@@ -12,6 +12,15 @@ import (
 // only to read its name or signal) can hang inside some TBS drivers while
 // another tuner of the same card is busy, and a process stuck in the driver
 // cannot even be killed. So the panel only looks at /dev and /sys here.
+// tbsModel maps a TBS card's PCI subsystem/device id to its model name.
+func tbsModel(sub, dev string) string {
+	// TBS subsystem ids look like 6904, 6909, 6903, 6908, 6522...
+	if len(sub) == 4 && (sub[0] == '6' || sub[0] == '5') {
+		return "TBS " + sub
+	}
+	return ""
+}
+
 func List() []Device {
 	dirs, _ := filepath.Glob("/dev/dvb/adapter*")
 	var out []Device
@@ -29,12 +38,17 @@ func List() []Device {
 		if link, err := os.Readlink(base); err == nil {
 			dev.Card = strings.TrimPrefix(filepath.Base(link), "0000:")
 		}
-		// model from the PCI subsystem id (works without opening the tuner)
-		if sd, err := os.ReadFile(filepath.Join(base, "subsystem_device")); err == nil {
-			id := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(string(sd)), "0x"))
-			if len(id) == 4 && (id[0] == '6') { // TBS models: 6904, 6909, 6903...
-				dev.Name = "TBS " + id
-			}
+		// model from the PCI subsystem id (works without opening the tuner).
+		// If we cannot name it, show the raw vendor:device so it can be mapped.
+		rd := func(f string) string {
+			b, _ := os.ReadFile(filepath.Join(base, f))
+			return strings.TrimPrefix(strings.TrimSpace(string(b)), "0x")
+		}
+		sdev, sven, dvid := rd("subsystem_device"), rd("subsystem_vendor"), rd("device")
+		if name := tbsModel(sdev, dvid); name != "" {
+			dev.Name = name
+		} else if sven != "" || sdev != "" {
+			dev.Name = "DVB tuner [" + sven + ":" + sdev + "]"
 		}
 		out = append(out, dev)
 	}
