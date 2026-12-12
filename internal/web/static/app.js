@@ -1351,9 +1351,23 @@ async function pageDVBScan(id) {
           if (open) rows.push(h("tr", {class: "detrow"}, h("td"), h("td", {colspan: 7}, h("div", {class: "det"}, detailLines(p).map((l) => h("div", {}, l))))));
           return rows;
         })))));
-    foot.replaceChildren(h("span", {class: "mute"}, `${sel.size} of ${res.programs.length} selected`),
-      h("label", {style: "flex-direction:row;align-items:center;gap:8px"}, h("input", {type: "checkbox", checked: stt.start, onchange: (e) => stt.start = e.target.checked}), "Start them now"),
-      h("button", {class: "btn primary", disabled: !sel.size, onclick: add}, `Add ${sel.size} channels`));
+    const chosen = res.programs.filter((p) => sel.has(p.program));
+    foot.replaceChildren(
+      chosen.length ? h("section", {class: "card", style: "width:100%;margin-bottom:12px"},
+        h("h2", {}, `Will be saved (${chosen.length})`),
+        h("div", {class: "small mute", style: "margin:-6px 0 10px"}, "Only these channels are created and use bandwidth. Untick any you do not want before saving."),
+        h("div", {class: "tablewrap"}, h("table", {class: "t"}, h("thead", {}, h("tr", {}, ["Channel", "PNR", "Output", "Address", ""].map((x) => h("th", {}, x)))),
+          h("tbody", {}, chosen.map((p) => h("tr", {}, h("td", {}, nameOf(p)), h("td", {class: "mono small"}, p.program),
+            h("td", {class: "small"}, (OUTS.find((o) => o[0] === outOf(p)) || [])[1] || outOf(p)),
+            h("td", {class: "mono small"}, addr(p)),
+            h("td", {}, h("button", {class: "btn small", onclick: () => { sel.delete(p.program); drawOut(); drawList(); }}, "Remove"))))))))
+        : null,
+      h("div", {class: "row", style: "width:100%;justify-content:space-between;align-items:center"},
+        h("span", {class: "mute"}, `${sel.size} of ${res.programs.length} selected`),
+        h("div", {class: "row", style: "gap:10px"},
+          h("label", {style: "flex-direction:row;align-items:center;gap:8px"}, h("input", {type: "checkbox", checked: stt.start, onchange: (e) => stt.start = e.target.checked}), "Start them now"),
+          h("a", {class: "btn", href: "#/dvb"}, "Cancel"),
+          h("button", {class: "btn primary", disabled: !sel.size, onclick: add}, `Save ${sel.size} channels`))));
   }
   async function pollSig() { try { const n = await api("/api/dvb"); const na = (n.adapters || []).find((x) => String(x.id) === String(id)); if (na) { Object.assign(a, na); if (!scanning) drawSig(); } } catch {} }
   async function doScan() {

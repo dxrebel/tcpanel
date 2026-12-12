@@ -14,6 +14,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"tcpanel/internal/supervisor"
 	"time"
 
 	"tcpanel/internal/detect"
@@ -656,6 +657,37 @@ func (s *Server) scanInput(w http.ResponseWriter, r *http.Request) {
 		}
 		defer s.Mgr.Relay.Detach(tmp)
 		u, q.NIC = lu, ""
+		// the tuner takes a few seconds to lock; wait for a lock AND real data
+		// before scanning, or ffprobe reads an empty stream and finds nothing.
+		aid, _ := strconv.Atoi(strings.TrimPrefix(low, "dvb://"))
+		key := supervisor.DVBKey(aid)
+		deadline := time.Now().Add(15 * time.Second)
+		locked := false
+		for time.Now().Before(deadline) {
+			if st, ok := s.Mgr.DVBStatus(aid); ok {
+				if st.Error != "" {
+					http.Error(w, "tuner: "+st.Error, 502)
+					return
+				}
+				kb, _ := s.Mgr.Relay.KbpsKey(key)
+				if st.Lock && kb > 0 {
+					locked = true
+					break
+				}
+			}
+			select {
+			case <-r.Context().Done():
+				return
+			case <-time.After(300 * time.Millisecond):
+			}
+		}
+		if !locked {
+			http.Error(w, "tuner locked but no data arrived. Try Scan again, or check the transponder values.", 502)
+			return
+		}
+		if q.Seconds < 8 {
+			q.Seconds = 8 // a transponder has many programs; give the scan time
+		}
 	} else if strings.HasPrefix(low, "udp://") || strings.HasPrefix(low, "rtp://") {
 		if q.NIC != "" && !net4(q.NIC) {
 			http.Error(w, "bad card address", 400)

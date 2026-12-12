@@ -200,3 +200,7 @@ Look: dark theme, green accent (#4ade80), Inter + Space Grotesk fonts, large tou
 - Version numbering switched to 1.xx (user request). Update compares tag != current (string), so the jump from v26 to 1.27 works.
 - List(): model from sysfs subsystem id -> "TBS 6904/6909"; if unknown, Name shows "DVB tuner [subvendor:subdevice]" so the raw id is visible in the UI and can be mapped. Reads subsystem_vendor/subsystem_device/device.
 - Still open: on this TBS driver, reading Astra's busy tuners may hang even read-only; then the probe stalls (banner) and busy/free is unknown, but the model now shows from sysfs. Need one dump of /sys/class/dvb/dvbN.frontend0/device/{subsystem_vendor,subsystem_device} to confirm mapping.
+
+## 1.28 — DVB scan returned nothing (lock timing) + selected list
+- Bug: tuner locks in ~7-8 s but scan started ffprobe immediately, reading an empty stream before lock → 0 programs. Fix: scanInput for dvb:// waits (up to 15 s) for DVBStatus lock AND relay kbps>0 before scanning, and uses >=8 s scan duration. Clear 502 if locked but no data.
+- Tuner scan page: a "Will be saved (N)" table shows the selected channels (name, PNR, output, address) with Remove, before Save — only ticked channels are created.
