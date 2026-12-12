@@ -1,1 +1,1 @@
-DVB tuners: add an adapter on a free tuner card (frequency, polarisation, symbol rate, LNB, DiSEqC), test lock with signal and quality, scan its channels and add them. Signal of Astra's cards shown read-only. Scrambled channels are marked.
+DVB page opens instantly: tuner cards are read in the background; a slow tuner driver no longer blocks the page.
