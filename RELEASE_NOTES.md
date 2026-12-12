@@ -1,1 +1,1 @@
-Choose the card for every output (HTTP links + only that card answers). Split: list of inputs already in the panel with Rescan/Edit; channels already added are marked and skipped. Fix: one UDP reader even if the card is written differently.
+DVB tuners: add an adapter on a free tuner card (frequency, polarisation, symbol rate, LNB, DiSEqC), test lock with signal and quality, scan its channels and add them. Signal of Astra's cards shown read-only. Scrambled channels are marked.
