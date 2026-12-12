@@ -248,7 +248,8 @@ func (s *Server) saveStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if ns := network.LoadSettings(s.Panel.NetPath); ns.TieStreamToCard {
-		if k := detect.Detect(clean[0]); (k == detect.UDPMulticast) && st.InputNIC == "" {
+		astraCard := regexp.MustCompile(`^(udp|rtp)://[A-Za-z][A-Za-z0-9_.\-]*@`).MatchString(clean[0]) // card named in the URL
+		if k := detect.Detect(clean[0]); (k == detect.UDPMulticast) && st.InputNIC == "" && !astraCard {
 			http.Error(w, "choose the card to read this multicast from ('tie each stream to its card' is on)", 400)
 			return
 		}
@@ -643,19 +644,18 @@ func (s *Server) scanInput(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad address", 400)
 		return
 	}
-	if k := detect.Detect(u); k == detect.UDPMulticast || k == detect.UDP {
-		sep := "?"
-		if strings.Contains(u, "?") {
-			sep = "&"
+	low := strings.ToLower(u)
+	if strings.HasPrefix(low, "udp://") || strings.HasPrefix(low, "rtp://") {
+		if q.NIC != "" && !net4(q.NIC) {
+			http.Error(w, "bad card address", 400)
+			return
 		}
-		u += sep + "fifo_size=1000000&overrun_nonfatal=1&buffer_size=8388608&reuse=1"
-		if q.NIC != "" {
-			if !net4(q.NIC) {
-				http.Error(w, "bad card address", 400)
-				return
-			}
-			u += "&localaddr=" + q.NIC
+		ru, _, err := ffcmd.ResolveUDP(u, q.NIC, 10) // give up after 10 s without packets
+		if err != nil {
+			http.Error(w, err.Error(), 400)
+			return
 		}
+		u = ru
 	}
 	if q.Seconds <= 0 || q.Seconds > 15 {
 		q.Seconds = 5
@@ -664,7 +664,13 @@ func (s *Server) scanInput(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	res, err := scan.Run(ctx, s.FFprobe, s.Mgr.FFmpeg, u, q.Seconds)
 	if err != nil {
-		http.Error(w, err.Error(), 502)
+		msg := err.Error()
+		if strings.HasPrefix(low, "udp://") || strings.HasPrefix(low, "rtp://") {
+			_, port, _ := strings.Cut(strings.SplitN(strings.TrimPrefix(strings.TrimPrefix(low, "udp://"), "rtp://"), "?", 2)[0], ":")
+			msg = "No UDP packets arrived in 10 seconds. Is something sending to this address and port? Check on the server: ss -ulpn | grep " + port +
+				"  (if XUI or Astra already reads this unicast port, only one program gets the packets: send it to a multicast group instead)"
+		}
+		http.Error(w, msg, 502)
 		return
 	}
 	res.URL = normalizeSource(strings.TrimSpace(q.URL))

@@ -7,11 +7,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"os/exec"
 	"regexp"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -31,6 +33,7 @@ type Stream struct {
 }
 
 type Program struct {
+	Live     bool     `json:"live"` // packets arrived during the measurement
 	Number   int      `json:"program"`
 	Name     string   `json:"name"`
 	Provider string   `json:"provider"`
@@ -70,9 +73,8 @@ type probeStream struct {
 }
 
 var (
-	reCC  = regexp.MustCompile(`Continuity check failed for pid (\d+)`)
-	reIn  = regexp.MustCompile(`Stream #0:(\d+)\[0x([0-9a-fA-F]+)\]`)
-	reOut = regexp.MustCompile(`Output stream #0:(\d+) .*?(\d+) packets muxed \((\d+) bytes\)`)
+	reCC = regexp.MustCompile(`Continuity check failed for pid (\d+)`)
+	reIn = regexp.MustCompile(`Stream #0:(\d+)\[0x([0-9a-fA-F]+)\]`)
 )
 
 // Run probes the input, then reads it for `seconds` to count lost packets
@@ -90,37 +92,87 @@ func Run(ctx context.Context, ffprobe, ffmpeg, url string, seconds int) (*Result
 		return nil, err
 	}
 
-	// measure: lost packets (continuity counter) and bytes per stream
+	// measure: bytes per stream and lost packets (continuity counter), by
+	// listing packets with ffprobe. Unlike a muxing run this also works when
+	// some programs are off air (their streams have no size and no packets).
 	lostByPID := map[int]int{}
 	bytesByIdx := map[int]int64{}
-	pidByIdx := map[int]int{}
+	bytesByPID := map[int]int64{}
+	measured := float64(seconds) // seconds the byte counts cover
 	if seconds > 0 {
+		isFile := strings.HasPrefix(url, "/") || strings.HasPrefix(url, "file:")
 		mctx, cancel2 := context.WithTimeout(ctx, time.Duration(seconds+20)*time.Second)
 		defer cancel2()
-		cmd := exec.CommandContext(mctx, ffmpeg, "-hide_banner", "-nostdin", "-loglevel", "debug",
-			"-t", strconv.Itoa(seconds), "-i", url, "-map", "0", "-ignore_unknown", "-c", "copy", "-f", "null", "-")
+		// short probing: off-air streams can never be identified, and a long
+		// probe would use up the whole measuring time before a packet is listed
+		args := []string{"-hide_banner", "-v", "debug", "-analyzeduration", "500000", "-probesize", "500000",
+			"-show_entries", "packet=stream_index,size", "-of", "csv=p=0"}
+		if isFile { // a file is read much faster than real time: limit by timestamps
+			args = append(args, "-read_intervals", "%+"+strconv.Itoa(seconds))
+		}
+		cmd := exec.CommandContext(mctx, ffprobe, append(args, "-i", url)...)
+		stdout, _ := cmd.StdoutPipe()
 		stderr, _ := cmd.StderrPipe()
+		started := time.Now()
 		if err := cmd.Start(); err == nil {
-			sc := bufio.NewScanner(stderr)
-			sc.Buffer(make([]byte, 1<<16), 1<<20)
-			for sc.Scan() {
-				line := sc.Text()
-				if m := reCC.FindStringSubmatch(line); m != nil {
-					pid, _ := strconv.Atoi(m[1])
-					lostByPID[pid]++
-				} else if m := reIn.FindStringSubmatch(line); m != nil && !strings.Contains(line, "Output") {
-					i, _ := strconv.Atoi(m[1])
-					pid, _ := strconv.ParseInt(m[2], 16, 32)
-					if _, ok := pidByIdx[i]; !ok {
-						pidByIdx[i] = int(pid)
+			var mu sync.Mutex
+			pidOf := map[int]int{}
+			done := make(chan struct{})
+			go func() { // stderr: stream -> PID map and continuity errors
+				defer close(done)
+				sc := bufio.NewScanner(stderr)
+				sc.Buffer(make([]byte, 1<<16), 1<<20)
+				for sc.Scan() {
+					line := sc.Text()
+					if m := reCC.FindStringSubmatch(line); m != nil {
+						pid, _ := strconv.Atoi(m[1])
+						mu.Lock()
+						lostByPID[pid]++
+						mu.Unlock()
+					} else if m := reIn.FindStringSubmatch(line); m != nil {
+						i, _ := strconv.Atoi(m[1])
+						pid, _ := strconv.ParseInt(m[2], 16, 32)
+						mu.Lock()
+						if _, ok := pidOf[i]; !ok {
+							pidOf[i] = int(pid)
+						}
+						mu.Unlock()
 					}
-				} else if m := reOut.FindStringSubmatch(line); m != nil {
-					i, _ := strconv.Atoi(m[1])
-					b, _ := strconv.ParseInt(m[3], 10, 64)
-					bytesByIdx[i] = b
+				}
+			}()
+			if !isFile { // live: count for `seconds` of wall-clock time, then stop
+				go func() {
+					select {
+					case <-time.After(time.Duration(seconds)*time.Second + 2*time.Second):
+						_ = cmd.Process.Signal(os.Interrupt)
+					case <-mctx.Done():
+					}
+				}()
+			}
+			sc := bufio.NewScanner(stdout)
+			for sc.Scan() { // "stream_index,size[,side data...]"
+				f := strings.Split(strings.TrimSpace(sc.Text()), ",")
+				if len(f) < 2 {
+					continue
+				}
+				i, err1 := strconv.Atoi(f[0])
+				n, err2 := strconv.ParseInt(f[1], 10, 64)
+				if err1 == nil && err2 == nil {
+					bytesByIdx[i] += n
 				}
 			}
+			<-done
 			_ = cmd.Wait()
+			if !isFile {
+				measured = time.Since(started).Seconds()
+			}
+			mu.Lock()
+			for i, b := range bytesByIdx {
+				if pid, ok := pidOf[i]; ok {
+					bytesByPID[pid] += b
+				}
+			}
+			mu.Unlock()
 		}
 	}
 
@@ -131,7 +183,7 @@ func Run(ctx context.Context, ffprobe, ffmpeg, url string, seconds int) (*Result
 			Lang: ps.Tags["language"]}
 		st.Lost = lostByPID[st.PID]
 		if seconds > 0 {
-			st.Kbps = int(bytesByIdx[ps.Index] * 8 / int64(seconds) / 1000)
+			st.Kbps = int(float64(bytesByPID[st.PID]) * 8 / measured / 1000)
 		}
 		return st
 	}
@@ -157,6 +209,7 @@ func Run(ctx context.Context, ffprobe, ffmpeg, url string, seconds int) (*Result
 			prog.Video = "No video"
 		}
 		prog.Audio = joinAudio(auds)
+		prog.Live = seconds <= 0 || prog.Kbps > 0
 		res.Programs = append(res.Programs, prog)
 	}
 	if len(res.Programs) == 0 { // single program input without PAT programs (HLS, RTMP ...)
@@ -175,6 +228,7 @@ func Run(ctx context.Context, ffprobe, ffmpeg, url string, seconds int) (*Result
 			}
 		}
 		prog.Audio = joinAudio(auds)
+		prog.Live = seconds <= 0 || prog.Kbps > 0
 		res.Programs = append(res.Programs, prog)
 	}
 	sort.Slice(res.Programs, func(a, b int) bool { return res.Programs[a].Number < res.Programs[b].Number })

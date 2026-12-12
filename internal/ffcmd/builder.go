@@ -133,7 +133,10 @@ func Build(s model.Stream, p model.Profile, gpu int, sourceIdx int, env Env) (*P
 				"-hwaccel_output_format", "cuda", "-extra_hw_frames", "4")
 		}
 	}
-	src, inOpts := inputURL(s.Sources[sourceIdx], s.InputNIC, s.InputOpts)
+	src, inOpts, err := inputURL(s.Sources[sourceIdx], s.InputNIC, s.InputOpts)
+	if err != nil {
+		return nil, err
+	}
 	a = append(a, inOpts...)
 	a = append(a, "-i", src)
 	logoIn := -1
@@ -303,20 +306,16 @@ func specFor(program int, m string) string {
 	return "0:" + m
 }
 
-func inputURL(src, nic string, io *model.InputOptions) (string, []string) {
+func inputURL(src, nic string, io *model.InputOptions) (string, []string, error) {
 	var opts []string
 	low := strings.ToLower(src)
 	switch {
 	case strings.HasPrefix(low, "udp://"), strings.HasPrefix(low, "rtp://"):
-		sep := "?"
-		if strings.Contains(src, "?") {
-			sep = "&"
+		u, _, err := ResolveUDP(src, nic, 15) // no packets for 15 s = FFmpeg stops with a clear error
+		if err != nil {
+			return "", nil, err
 		}
-		q := "fifo_size=1000000&overrun_nonfatal=1&buffer_size=8388608&reuse=1"
-		if nic != "" && !strings.Contains(low, "localaddr=") {
-			q += "&localaddr=" + nic
-		}
-		src += sep + q
+		src = u
 		opts = append(opts, "-analyzeduration", "3000000", "-probesize", "5000000")
 	case strings.HasPrefix(low, "http://"), strings.HasPrefix(low, "https://"):
 		timeout := 10
@@ -350,7 +349,7 @@ func inputURL(src, nic string, io *model.InputOptions) (string, []string) {
 	case strings.HasPrefix(low, "/dev/video"):
 		opts = append(opts, "-f", "v4l2")
 	}
-	return src, opts
+	return src, opts, nil
 }
 
 // xaccelPos converts XAccel/overlay style W-w into overlay_cuda names.
