@@ -714,7 +714,13 @@ func (s *Server) scanInput(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
 	defer cancel()
-	res, err := scan.Run(ctx, s.FFprobe, s.Mgr.FFmpeg, u, q.Seconds)
+	var res *scan.Result
+	var err error
+	if strings.HasPrefix(low, "dvb://") {
+		res, err = scan.RunReader(ctx, u, q.NIC, q.Seconds) // our own TS reader (ffprobe hangs on live)
+	} else {
+		res, err = scan.Run(ctx, s.FFprobe, s.Mgr.FFmpeg, u, q.Seconds)
+	}
 	if err != nil {
 		msg := err.Error()
 		if strings.HasPrefix(low, "dvb://") {
@@ -743,8 +749,8 @@ func (s *Server) scanInput(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// names (ffprobe often stops before the SDT arrives) and scrambled channels:
-	// read the raw TS ourselves
-	missing := strings.HasPrefix(u, "udp://")
+	// read the raw TS ourselves — not needed for dvb:// (RunReader already did it)
+	missing := strings.HasPrefix(u, "udp://") && !strings.HasPrefix(low, "dvb://")
 	for _, p := range res.Programs {
 		if p.Name == "" && p.Number > 0 {
 			missing = true

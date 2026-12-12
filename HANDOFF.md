@@ -204,3 +204,8 @@ Look: dark theme, green accent (#4ade80), Inter + Space Grotesk fonts, large tou
 ## 1.28 — DVB scan returned nothing (lock timing) + selected list
 - Bug: tuner locks in ~7-8 s but scan started ffprobe immediately, reading an empty stream before lock → 0 programs. Fix: scanInput for dvb:// waits (up to 15 s) for DVBStatus lock AND relay kbps>0 before scanning, and uses >=8 s scan duration. Clear 502 if locked but no data.
 - Tuner scan page: a "Will be saved (N)" table shows the selected channels (name, PNR, output, address) with Remove, before Save — only ticked channels are created.
+
+## 1.30 — DVB scan without ffprobe (ffprobe got killed on live stream)
+- Real error was "ffprobe: signal: killed": ffprobe -show_programs on the never-ending live UDP relay hung until the 25 s timeout. 
+- New scan.RunReader reads the TS itself (openTS + PAT/PMT/SDT parse, bytes-per-PID for kbps) for `seconds` and always terminates. scanInput uses it for dvb:// instead of scan.Run. Gives program number, SDT name/provider, video/audio codec+language, kbps, live, scrambled, CAS, PMT detail. Test: internal/scan RunReaderFile.
+- The second ReadInfo pass is skipped for dvb:// (RunReader already fills everything).
