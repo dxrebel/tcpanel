@@ -1,0 +1,32 @@
+# Push a tag like v7 -> GitHub builds the agent and publishes a release
+# with tcpanel-agent-linux-amd64 + .sha256 (what the panel's Update button needs).
+name: release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Test
+        run: go vet ./... && go test ./internal/detect/
+      - name: Build
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          mkdir -p dist
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w -X main.version=${TAG}" -o dist/tcpanel-agent-linux-amd64 ./cmd/agent
+          test "$(dist/tcpanel-agent-linux-amd64 version)" = "${TAG}"
+          cd dist && sha256sum tcpanel-agent-linux-amd64 > tcpanel-agent-linux-amd64.sha256
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          NOTES="$(git tag -l --format='%(contents)' "${GITHUB_REF_NAME}")"
+          [ -n "$NOTES" ] || NOTES="tcpanel ${GITHUB_REF_NAME}"
+          gh release create "${GITHUB_REF_NAME}" dist/tcpanel-agent-linux-amd64 dist/tcpanel-agent-linux-amd64.sha256 --title "${GITHUB_REF_NAME}" --notes "$NOTES"
