@@ -1,1 +1,1 @@
-Fix: panel went down when the DVB page probed the tuner cards (TBS driver hang). The panel no longer opens tuners itself; tuning runs in a separate small process, so a stuck tuner cannot stop the panel or the channels.
+Scan now shows each channel's detail like Astra: program number, CAS ids, video and audio PIDs with language. Open 'details' under a channel name.
