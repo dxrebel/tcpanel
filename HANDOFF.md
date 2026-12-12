@@ -179,3 +179,8 @@ Look: dark theme, green accent (#4ade80), Inter + Space Grotesk fonts, large tou
 - dvb-probe subcommand: opens each adapter O_RDONLY for signal/lock; only if NOT locked does it try O_RDWR to tell free vs busy (never opens Astra's locked tuners read-write, so Astra is undisturbed). Runs as a short-lived CHILD (Setpgid/Pdeathsig, 8 s limit). dvb.ProbeAll abandons a hung child.
 - api dvbProbe monitor: polls every 10 s in the child; after ONE hang it sets probe_stalled and STOPS (never piles up stuck children). /api/dvb devices now carry state (free|busy|panel|unknown) + signal; UI shows "Free / Used by Astra / Panel", signal S/Q, and a banner if the driver stalled.
 - Device table "Add" hidden for busy tuners. Signal of Astra's cards shown read-only.
+
+## v24 — tuner has its own scan page (separated from Input/Split)
+- User complaint: DVB scan reused the Input/Split (MPTS) page, mixing the two. Now "Scan channels" on an adapter opens #/dvb/<id>/scan — the tuner's OWN page: Signal card (live S/Q/lock/kbps, polls /api/dvb while scanning), "How to send the channels out" (output default + per-channel override + card + UDP addressing), and the channel list with tick boxes, editable names and Astra-style details (PNR/CAS/VPID/APID). "Add N channels" creates them from dvb://<id>.
+- Split page (#/split) is now only for UDP/HTTP MPTS inputs; its "inputs already in the panel" list hides dvb:// sources. OUTS and detailLines hoisted to module scope (shared).
+- adapter editor Save now goes to the tuner scan page.
