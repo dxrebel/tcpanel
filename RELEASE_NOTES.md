@@ -1,1 +1,1 @@
-Faster updates: the panel now restarts in a couple of seconds instead of pausing. Channels blip briefly, as always when the program is replaced.
+DVB page now shows every tuner live: Free, Used by Astra, or Panel, with signal and quality. Reading is done in a separate process and skips tuners Astra is using, so it never disturbs Astra or freezes the panel.
