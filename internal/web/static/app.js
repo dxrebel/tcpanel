@@ -124,7 +124,7 @@ async function pageDashboard(full) {
       h("div", {class: "thead"}, h("div", {class: "row", style: "align-items:center;gap:14px"}, h("h2", {}, "Streams"), filtersBox),
         h("input", {placeholder: "Search channels", style: "max-width:260px", oninput: (e) => { search = e.target.value.toLowerCase(); draw(); }})),
       h("div", {class: "tablewrap"}, h("table", {class: "t", style: "min-width:1250px"},
-        h("thead", {}, h("tr", {}, ["", "Channel", "Input", "Mode", "GPU", "Output", "CPU", "Bitrate", "Uptime", "Speed", "Status", "Action"].map((x) => h("th", {}, x)))), tbody))),
+        h("thead", {}, h("tr", {}, ["", "Channel", "Input", "Mode", "GPU", "Output", "CPU", "Bitrate in / out", "Uptime", "Speed", "Status", "Action"].map((x) => h("th", {}, x)))), tbody))),
     full ? null : h("div", {class: "row"},
       h("section", {class: "card", style: "flex:1 1 420px"}, h("h2", {}, "Output cards"), outBox),
       h("section", {class: "card", style: "flex:1 1 420px"}, h("h2", {}, "Recent events"), evBox)));
@@ -153,7 +153,9 @@ async function pageDashboard(full) {
         h("td", {}, h("span", {class: "pill " + mc}, ml)),
         h("td", {}, gpuTxt), h("td", {}, outputSummary(s)),
         h("td", {title: run ? cpuTitle(st.cpu_pct, D) : ""}, run ? st.cpu_pct.toFixed(1) + "%" : "-", run ? h("div", {class: "sub"}, "of 1 thread") : null),
-        h("td", {}, run && st.in_kbps ? kbps(st.in_kbps) : "-"),
+        h("td", {style: "white-space:nowrap", title: "In = bitrate coming from the source. Out = bitrate this channel sends (measured on HTTP-TS)."},
+          run ? h("div", {}, h("span", {class: "mute small"}, "in "), st.in_kbps ? kbps(st.in_kbps) : "-") : "-",
+          run ? h("div", {}, h("span", {class: "mute small"}, "out "), st.out_kbps ? kbps(st.out_kbps) : "-") : null),
         h("td", {class: "mono small"}, run ? uptime(st.since) : "-"),
         h("td", {style: run && st.speed && st.speed < 0.95 ? "color:#fcd34d" : ""}, run ? `${(st.speed || 0).toFixed(2)}x` : "-"),
         h("td", {}, h("span", {class: "pill " + sc, title: st.last_error || ""}, sl)),
@@ -234,7 +236,7 @@ function details(st, s, p, D) {
   const run = st.state === "running";
   const ln = (...k) => h("div", {class: "dl"}, ...k);
   const left = [
-    ln(`CPU Usage: ${run ? st.cpu_pct.toFixed(1) : "0.0"}% of one thread` + (run && D.cpu && D.cpu.threads ? `  (${(st.cpu_pct / D.cpu.threads).toFixed(2)}% of all ${D.cpu.threads} threads)` : "")), ln(`System Memory Usage: ${run ? Math.round(st.mem_mb) : 0} MiB`), ln(`Input traffic: ${run ? kbps(st.in_kbps) : "-"}`), h("div", {class: "gap"}),
+    ln(`CPU Usage: ${run ? st.cpu_pct.toFixed(1) : "0.0"}% of one thread` + (run && D.cpu && D.cpu.threads ? `  (${(st.cpu_pct / D.cpu.threads).toFixed(2)}% of all ${D.cpu.threads} threads)` : "")), ln(`System Memory Usage: ${run ? Math.round(st.mem_mb) : 0} MiB`), ln(`Input bitrate (from the source): ${run && st.in_kbps ? kbps(st.in_kbps) : "-"}`), h("div", {class: "gap"}),
     ...(s.sources || []).map((u, i) => ln(`Input #${i + 1}: `, h("span", {class: "url"}, u), copyBtn(u),
       run && (st.source_index || 0) === i ? h("span", {class: "ok", title: "This input is in use"}, " ✓") : (i > 0 ? h("span", {class: "mute"}, " backup") : null))),
     s.program ? ln(`Program: ${s.program}`) : null,
@@ -243,13 +245,22 @@ function details(st, s, p, D) {
   ];
   const gpuLine = st.gpu >= 0 && run ? `GPU ${st.gpu} Usage: DEC ${st.gpu_dec}%  SM ${st.gpu_sm}%  ENC ${st.gpu_enc}%   (decode on ${st.decode === "gpu" ? "GPU" : "CPU"})` : `GPU Usage: ${["copy", "audio"].includes(p.mode) ? "not needed (copy)" : run ? "none, runs on CPU" : "-"}`;
   const right = [
-    ln(gpuLine), ln(`Graphics Memory Usage: ${run ? st.gpu_mem_mb : 0} MiB`), ln(`Output traffic: ${run ? kbps(st.out_kbps) : "-"}`), h("div", {class: "gap"}),
+    ln(gpuLine), ln(`Graphics Memory Usage: ${run ? st.gpu_mem_mb : 0} MiB`), ln(`Output bitrate: ${run && st.out_kbps ? kbps(st.out_kbps) : "-"}${st.out_measured === "http_ts" ? " (measured on HTTP-TS)" : st.out_measured === "files" ? " (HLS/DASH files written)" : ""}`),
+    targetLine(p) ? ln(h("span", {class: "mute"}, targetLine(p))) : null, h("div", {class: "gap"}),
     ...outputURLs(s, D).map(([label, u]) => ln(`${label}: `, h("span", {class: "url"}, u), u ? copyBtn(u) : null)),
     (st.output_info || []).length ? h("div", {class: "gap"}) : null,
     ...(st.output_info || []).map((x) => ln(x)),
   ];
   return h("div", {class: "dwrap"}, st.last_error && st.state !== "running" ? h("div", {class: "errbox", style: "margin-bottom:12px"}, st.last_error) : null,
     h("div", {class: "details"}, h("div", {}, left), h("div", {}, right)));
+}
+// targetLine explains what the profile should send, to compare with the measured output.
+function targetLine(p) {
+  if (!["transcode", "transcode_logo"].includes(p.mode) || !(p.video || []).length) return "";
+  const a = (p.audio || [])[0]; const ak = a && a.codec !== "copy" ? a.bitrate_kbps || 0 : 0;
+  const per = p.video.map((v) => `${v.height}p ${kbps(v.bitrate_kbps + ak)}`);
+  const sum = p.video.reduce((t, v) => t + v.bitrate_kbps + ak, 0);
+  return `Target: ${per.join(" + ")} (video + audio) = ${kbps(sum)}, plus about 5-8% MPEG-TS overhead`;
 }
 function cpuTitle(pct, D) {
   const t = D.cpu && D.cpu.threads;
@@ -267,12 +278,34 @@ function sparkSVG(values, max, color) {
   const p = document.createElementNS(ns, "path"); p.setAttribute("d", line); p.setAttribute("fill", "none"); p.setAttribute("stroke", color); p.setAttribute("stroke-width", "2"); p.setAttribute("vector-effect", "non-scaling-stroke"); svg.append(p);
   return svg;
 }
+const threadColor = (i) => `hsl(${Math.round((i * 137.508) % 360)}, 75%, 62%)`;
+// cpuWaves draws one coloured line per thread plus a thick white total line.
+function cpuWaves(c) {
+  const ns = "http://www.w3.org/2000/svg", W = 900, H = 200;
+  const th = c.thread_history || [], tot = c.history || [];
+  const n = Math.max(tot.length, 2);
+  const path = (vals) => vals.map((v, i) => (i ? "L" : "M") + ((i / (n - 1)) * W).toFixed(1) + " " + (H - (Math.min(100, v) / 100) * (H - 8) - 4).toFixed(1)).join(" ");
+  const svg = document.createElementNS(ns, "svg"); svg.setAttribute("viewBox", `0 0 ${W} ${H}`); svg.setAttribute("preserveAspectRatio", "none"); svg.setAttribute("class", "spark waves");
+  for (const y of [0.25, 0.5, 0.75]) { const l = document.createElementNS(ns, "line"); l.setAttribute("x1", 0); l.setAttribute("x2", W); l.setAttribute("y1", H * y); l.setAttribute("y2", H * y); l.setAttribute("class", "grid"); svg.append(l); }
+  th.forEach((vals, i) => {
+    const p = document.createElementNS(ns, "path"); p.setAttribute("d", path(vals)); p.setAttribute("fill", "none"); p.setAttribute("stroke", threadColor(i));
+    p.setAttribute("stroke-width", "1.2"); p.setAttribute("vector-effect", "non-scaling-stroke"); p.setAttribute("class", "tl"); p.dataset.t = i; svg.append(p);
+  });
+  const t = document.createElementNS(ns, "path"); t.setAttribute("d", path(tot)); t.setAttribute("fill", "none"); t.setAttribute("stroke", "#ffffff");
+  t.setAttribute("stroke-width", "3"); t.setAttribute("vector-effect", "non-scaling-stroke"); t.setAttribute("class", "total"); svg.append(t);
+  const focus = (i) => { svg.classList.toggle("focus", i !== null); svg.querySelectorAll(".tl").forEach((p) => p.classList.toggle("hl", String(i) === p.dataset.t)); };
+  const legend = h("div", {class: "legend"}, h("span", {class: "lg total"}, h("i", {style: "background:#fff"}), `Total ${c.total_pct.toFixed(0)}%`),
+    (c.per_thread || []).map((v, i) => h("span", {class: "lg", onmouseenter: () => focus(i), onmouseleave: () => focus(null), title: `Thread ${i}: ${v.toFixed(1)}%`},
+      h("i", {style: `background:${threadColor(i)}`}), `T${i} ${v.toFixed(0)}%`)));
+  return h("div", {class: "sect", style: "gap:10px"}, h("div", {class: "sparkwrap", style: "height:200px"}, svg, h("div", {class: "small mute sparklbl"}, "every thread, last 3 minutes (white = total)")),
+    h("div", {class: "small mute"}, "Hover a thread to light up its line"), legend);
+}
 function cpuCard(c) {
   const col = (v) => (v >= 85 ? "#fca5a5" : v >= 60 ? "#fcd34d" : "#4ade80");
   return h("section", {class: "card sect"},
     h("div", {class: "gpuhead"}, h("div", {}, h("h2", {}, "CPU"), h("div", {class: "small mute"}, `${c.model || "CPU"} · ${c.sockets} socket${c.sockets === 1 ? "" : "s"} · ${c.cores} cores · ${c.threads} threads`)),
       h("div", {style: "text-align:right"}, h("div", {class: "v", style: `font:600 30px 'Space Grotesk',Inter;color:${col(c.total_pct)}`}, c.total_pct.toFixed(1) + "%"), h("div", {class: "small mute"}, "of all threads"))),
-    h("div", {class: "sparkwrap"}, sparkSVG(c.history || [], 100, "#60a5fa"), h("div", {class: "small mute sparklbl"}, "last 3 minutes")),
+    cpuWaves(c),
     h("div", {}, h("div", {class: "small mute", style: "margin-bottom:6px"}, "Each thread (hover for the number)"),
       h("div", {class: "threads"}, (c.per_thread || []).map((v, i) => h("div", {class: "th", title: `thread ${i}: ${v.toFixed(0)}%`}, h("i", {style: `height:${Math.max(2, v)}%;background:${col(v)}`}))))),
     h("div", {class: "row small mute", style: "gap:24px"}, h("span", {}, `RAM ${(c.mem_used_mb / 1024).toFixed(1)} of ${(c.mem_total_mb / 1024).toFixed(0)} GB`), h("span", {}, `Load ${(c.load || []).join(" / ")}`),

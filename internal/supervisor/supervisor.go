@@ -59,6 +59,9 @@ type Status struct {
 	OutputInfo []string `json:"output_info"`
 	SourcesUp  []bool   `json:"-"`
 	Decode     string   `json:"decode"` // gpu or cpu (where the video is decoded)
+	// OutMeasured says how out_kbps was measured: "http_ts" (exact MPEG-TS
+	// bytes of the HTTP-TS feeds), "files" (HLS/DASH writes) or "" (unknown)
+	OutMeasured string `json:"out_measured"`
 }
 
 type Manager struct {

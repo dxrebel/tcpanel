@@ -14,16 +14,17 @@ import (
 const historyLen = 90 // 90 x 2 s = 3 minutes
 
 type Info struct {
-	Model     string    `json:"model"`
-	Sockets   int       `json:"sockets"`
-	Cores     int       `json:"cores"`   // physical cores
-	Threads   int       `json:"threads"` // logical CPUs
-	TotalPct  float64   `json:"total_pct"`
-	PerThread []float64 `json:"per_thread"`
-	History   []float64 `json:"history"` // total %, oldest first
-	MemUsedMB int       `json:"mem_used_mb"`
-	MemTotMB  int       `json:"mem_total_mb"`
-	Load      [3]string `json:"load"`
+	Model         string      `json:"model"`
+	Sockets       int         `json:"sockets"`
+	Cores         int         `json:"cores"`   // physical cores
+	Threads       int         `json:"threads"` // logical CPUs
+	TotalPct      float64     `json:"total_pct"`
+	PerThread     []float64   `json:"per_thread"`
+	History       []float64   `json:"history"`        // total %, oldest first
+	ThreadHistory [][]float64 `json:"thread_history"` // per thread, oldest first
+	MemUsedMB     int         `json:"mem_used_mb"`
+	MemTotMB      int         `json:"mem_total_mb"`
+	Load          [3]string   `json:"load"`
 }
 
 type Sampler struct {
@@ -31,6 +32,7 @@ type Sampler struct {
 	info    Info
 	prev    map[string][2]uint64 // cpu name -> (idle, total)
 	history []float64
+	thHist  [][]float64
 }
 
 func New() *Sampler {
@@ -51,6 +53,10 @@ func (s *Sampler) Get() Info {
 	i := s.info
 	i.PerThread = append([]float64(nil), s.info.PerThread...)
 	i.History = append([]float64(nil), s.history...)
+	i.ThreadHistory = make([][]float64, len(s.thHist))
+	for k, h := range s.thHist {
+		i.ThreadHistory[k] = append([]float64(nil), h...)
+	}
 	return i
 }
 
@@ -160,6 +166,16 @@ func (s *Sampler) tick() {
 	s.history = append(s.history, total)
 	if len(s.history) > historyLen {
 		s.history = s.history[len(s.history)-historyLen:]
+	}
+	for len(s.thHist) < len(per) {
+		s.thHist = append(s.thHist, nil)
+	}
+	for k, v := range per {
+		h := append(s.thHist[k], float64(int(v*10))/10) // one decimal keeps the JSON small
+		if len(h) > historyLen {
+			h = h[len(h)-historyLen:]
+		}
+		s.thHist[k] = h
 	}
 	s.mu.Unlock()
 }

@@ -17,9 +17,44 @@ type Hub struct {
 type feed struct {
 	mu      sync.Mutex
 	clients map[chan []byte]struct{}
+	bytes   uint64  // received from FFmpeg since start
+	last    uint64  // value at the previous rate sample
+	kbps    float64 // measured output bitrate of this feed
 }
 
-func New() *Hub { return &Hub{feeds: map[int]*feed{}} }
+func New() *Hub {
+	h := &Hub{feeds: map[int]*feed{}}
+	go h.rateLoop()
+	return h
+}
+
+// rateLoop turns byte counters into kbit/s every 2 seconds.
+func (h *Hub) rateLoop() {
+	for {
+		time.Sleep(2 * time.Second)
+		h.mu.Lock()
+		for _, f := range h.feeds {
+			f.mu.Lock()
+			f.kbps = float64(f.bytes-f.last) * 8 / 2 / 1000
+			f.last = f.bytes
+			f.mu.Unlock()
+		}
+		h.mu.Unlock()
+	}
+}
+
+// Kbps is the measured MPEG-TS bitrate FFmpeg sends to this port (0 if none).
+func (h *Hub) Kbps(port int) float64 {
+	h.mu.Lock()
+	f, ok := h.feeds[port]
+	h.mu.Unlock()
+	if !ok {
+		return 0
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.kbps
+}
 
 // Feed starts (once) a reader on 127.0.0.1:port.
 func (h *Hub) feed(port int) (*feed, error) {
@@ -44,6 +79,7 @@ func (h *Hub) feed(port int) (*feed, error) {
 			}
 			pkt := append([]byte(nil), buf[:n]...)
 			f.mu.Lock()
+			f.bytes += uint64(n)
 			for c := range f.clients {
 				select {
 				case c <- pkt:

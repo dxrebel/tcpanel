@@ -96,6 +96,36 @@ func (s *Server) dashboard(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	statuses := s.Mgr.Statuses()
+	cfg := s.Mgr.Config()
+	for i := range statuses {
+		st := &statuses[i]
+		sc := cfg.Stream(st.ID)
+		if sc == nil || st.State != "running" {
+			continue
+		}
+		nv := 1
+		if p, err := cfg.Effective(*sc); err == nil && (p.Mode == model.ModeTranscode || p.Mode == model.ModeLogo) && len(p.Video) > 0 {
+			nv = len(p.Video)
+		}
+		var out float64
+		measured := false
+		for _, o := range sc.Outputs {
+			if o.Type != model.OutHTTPTS {
+				continue
+			}
+			for v := 0; v < nv; v++ {
+				if o.Variant < 0 || o.Variant == v {
+					out += s.Hub.Kbps(ffcmd.HTTPTSPort(s.Mgr.Env, st.ID, v))
+					measured = true
+				}
+			}
+		}
+		if measured {
+			st.OutKbps, st.OutMeasured = out, "http_ts"
+		} else if st.OutKbps > 0 {
+			st.OutMeasured = "files"
+		}
+	}
 	assigned := map[int]int{}
 	live, alerts := 0, 0
 	for _, x := range statuses {

@@ -133,3 +133,7 @@ dialog::backdrop{background:#000b}
 .sparklbl{position:absolute;top:6px;left:10px}
 .threads{display:grid;grid-template-columns:repeat(auto-fill,minmax(10px,1fr));gap:3px;height:56px}
 .th{background:#1b222c;border-radius:2px;display:flex;align-items:flex-end;overflow:hidden}.th i{display:block;width:100%;border-radius:2px}
+.waves .tl{opacity:.75;transition:opacity .15s}.waves.focus .tl{opacity:.08}.waves.focus .tl.hl{opacity:1;stroke-width:3}
+.legend{display:flex;flex-wrap:wrap;gap:4px 10px;font-size:11px;font-family:'JetBrains Mono',monospace;color:var(--soft);max-height:120px;overflow:auto}
+.legend .lg{display:inline-flex;align-items:center;gap:4px;cursor:default;white-space:nowrap}.legend .lg i{width:10px;height:10px;border-radius:2px;display:inline-block}
+.legend .lg.total{font-weight:600;color:#fff}
