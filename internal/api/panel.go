@@ -650,12 +650,12 @@ func (s *Server) scanInput(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "bad card address", 400)
 			return
 		}
-		ru, _, err := ffcmd.ResolveUDP(u, q.NIC, 10) // give up after 10 s without packets
+		ru, nicIP, err := ffcmd.ResolveUDP(u, q.NIC, 10) // give up after 10 s without packets
 		if err != nil {
 			http.Error(w, err.Error(), 400)
 			return
 		}
-		u = ru
+		u, q.NIC = ru, nicIP
 	}
 	if q.Seconds <= 0 || q.Seconds > 15 {
 		q.Seconds = 5
@@ -672,6 +672,27 @@ func (s *Server) scanInput(w http.ResponseWriter, r *http.Request) {
 		}
 		http.Error(w, msg, 502)
 		return
+	}
+	// names: ffprobe often stops before the SDT arrives, so read it ourselves
+	missing := false
+	for _, p := range res.Programs {
+		if p.Name == "" && p.Number > 0 {
+			missing = true
+		}
+	}
+	if missing {
+		if sdt, err := scan.ReadSDT(ctx, u, q.NIC, 5*time.Second); err == nil {
+			for i := range res.Programs {
+				if sv, ok := sdt[res.Programs[i].Number]; ok {
+					if res.Programs[i].Name == "" {
+						res.Programs[i].Name = sv.Name
+					}
+					if res.Programs[i].Provider == "" {
+						res.Programs[i].Provider = sv.Provider
+					}
+				}
+			}
+		}
 	}
 	res.URL = normalizeSource(strings.TrimSpace(q.URL))
 	writeJSON(w, res)
@@ -690,6 +711,7 @@ type splitReq struct {
 	Programs []struct {
 		Program int    `json:"program"`
 		Name    string `json:"name"`
+		Output  string `json:"output"` // udp, http_ts, hls, http_ts+hls (default: udp)
 	} `json:"programs"`
 	Start bool `json:"start"`
 }
@@ -710,13 +732,44 @@ func (s *Server) split(w http.ResponseWriter, r *http.Request) {
 	host, portS, err := net.SplitHostPort(strings.TrimPrefix(strings.SplitN(first, "?", 2)[0], "udp://"))
 	ip := net.ParseIP(host).To4()
 	port, perr := strconv.Atoi(portS)
+	anyUDP := false
+	for _, p := range q.Programs {
+		if p.Output == "" || p.Output == "udp" {
+			anyUDP = true
+		}
+	}
+	if !anyUDP { // no UDP outputs: the address is not used
+		ip, port, err, perr = net.IPv4(239, 0, 0, 1).To4(), 1, nil, nil
+	}
 	if err != nil || ip == nil || perr != nil || port < 1 || port > 65535 {
 		http.Error(w, "first output address must look like udp://239.20.1.1:5000", 400)
 		return
 	}
 	cfg := s.Mgr.Config()
 	var news []model.Stream
-	for i, p := range q.Programs {
+	udpN := 0 // UDP addresses are numbered only over the channels that go out as UDP
+	for _, p := range q.Programs {
+		outKind := p.Output
+		if outKind == "" {
+			outKind = "udp"
+		}
+		var outs []model.Output
+		switch outKind {
+		case "http_ts":
+			outs = []model.Output{{Type: model.OutHTTPTS}}
+		case "hls":
+			outs = []model.Output{{Type: model.OutHLS, Variant: -1}}
+		case "http_ts+hls":
+			outs = []model.Output{{Type: model.OutHTTPTS}, {Type: model.OutHLS, Variant: -1}}
+		case "udp":
+		default:
+			http.Error(w, "output must be udp, http_ts, hls or http_ts+hls", 400)
+			return
+		}
+		i := udpN
+		if outKind == "udp" {
+			udpN++
+		}
 		oip, oport := make(net.IP, 4), port
 		copy(oip, ip)
 		if q.Step == "ip" {
@@ -737,7 +790,10 @@ func (s *Server) split(w http.ResponseWriter, r *http.Request) {
 		st := model.Stream{Name: q.Prefix + name, Enabled: true, Sources: []string{normalizeSource(q.URL)},
 			InputNIC: q.InputNIC, Program: p.Program, GPU: model.GPUChoice(q.GPU),
 			ServiceID: p.Program, ServiceName: name,
-			Outputs: []model.Output{{Type: model.OutUDP, URL: fmt.Sprintf("udp://%s:%d", oip, oport), NIC: q.OutNIC}}}
+			Outputs: outs}
+		if outKind == "udp" {
+			st.Outputs = []model.Output{{Type: model.OutUDP, URL: fmt.Sprintf("udp://%s:%d", oip, oport), NIC: q.OutNIC}}
+		}
 		switch q.Mode {
 		case "audio":
 			st.Custom = &model.Profile{Name: "split-audio", Mode: model.ModeAudioOnly,

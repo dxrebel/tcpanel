@@ -806,6 +806,12 @@ async function pageSplit(params) {
   await loadCfg();
   const st = {url: params.get("url") || "", nic: params.get("nic") || "", mode: "copy", prefix: "", first: "udp://239.20.1.1:5000", step: "port", outNic: "", profile: (CFG.profiles.find((p) => p.mode !== "copy") || {}).id || 0, gpu: "auto", start: true};
   let res = null, sel = new Set(), scanning = false, stopCount = null;
+  st.out = "udp";                     // default output for every channel
+  const rowOut = {}, rowName = {};     // per-channel output and name
+  const OUTS = [["udp", "UDP (unicast / multicast)"], ["http_ts", "HTTP-TS (/stream/<id>/index.ts)"], ["hls", "HLS (index.m3u8)"], ["http_ts+hls", "HTTP-TS + HLS"]];
+  const outOf = (p) => rowOut[p.program] || st.out;
+  const nameOf = (p) => (rowName[p.program] ?? (p.name || `Program ${p.program}`));
+  const usesUDP = () => !res || res.programs.some((p) => sel.has(p.program) && outOf(p) === "udp");
   const scanMsg = h("span", {class: "mute"});
   const cards = (CFG.cards || []).filter((c) => c.ipv4);
   const cardOpts = (empty) => [["", empty], ...cards.map((c) => [c.ipv4, `${c.name} · ${c.ipv4}${c.label ? " · " + c.label : ""}`])];
@@ -838,24 +844,44 @@ async function pageSplit(params) {
         field("Name prefix (optional)", txt(st.prefix, (x) => st.prefix = x, {placeholder: "Example: Cable-"}))),
       st.mode === "transcode" ? h("div", {class: "grid2"}, field("Video profile", select(CFG.profiles.filter((p) => p.mode !== "copy" && p.mode !== "audio").map((p) => [p.id, p.name]), st.profile, (x) => st.profile = Number(x))),
         field("GPU", select([["auto", "Auto"], ...(CFG.gpus || []).map((g) => [String(g.index), gpuShort(g.name)])], st.gpu, (x) => st.gpu = x))) : null,
-      h("div", {class: "grid2"}, field("First output address (UDP unicast or multicast)", txt(st.first, (x) => { st.first = x; drawList(); }, {class: "mono"})),
+      field("Output for the new channels (you can change each channel in the list below)",
+        chips(OUTS.map(([k, l]) => [k, l.replace(/ \(.*\)/, "")]), (k) => st.out === k, (k) => { st.out = k; for (const key of Object.keys(rowOut)) delete rowOut[key]; drawTop(); drawList(); }),
+        st.out === "udp" ? "UDP to another server or a multicast network." : "Viewers or other panels pull the channel from this server over HTTP."),
+      !usesUDP() ? null : h("div", {class: "grid2"}, field("First output address (UDP unicast or multicast)", txt(st.first, (x) => { st.first = x; drawList(); }, {class: "mono"})),
         field("Address for the next channels", chips([["port", "Port +1 each"], ["ip", "IP +1 each"]], (k) => st.step === k, (k) => { st.step = k; drawTop(); drawList(); }),
           st.step === "port" ? "Same IP for all, the port goes up by one for every channel." : "Same port for all, the last number of the IP goes up by one.")),
-      h("div", {class: "grid2"}, field("Send out through card", select(cardOpts("Default route"), st.outNic, (x) => st.outNic = x)), h("label", {}, "Protection", h("a", {href: "#/network", style: "padding-top:12px"}, "Network cards and protection"))));
+      !usesUDP() ? null : h("div", {class: "grid2"}, field("Send out through card", select(cardOpts("Default route"), st.outNic, (x) => st.outNic = x)), h("label", {}, "Protection", h("a", {href: "#/network", style: "padding-top:12px"}, "Network cards and protection"))));
   }
   function drawList() {
     if (!res) { list.replaceChildren(h("h2", {}, "Channels found"), h("div", {class: "mute"}, "Scan an input to see its channels.")); foot.replaceChildren(); return; }
-    const order = res.programs.filter((p) => sel.has(p.program)).map((p) => p.program);
+    const udpOrder = res.programs.filter((p) => sel.has(p.program) && outOf(p) === "udp").map((p) => p.program);
+    const allOn = res.programs.length > 0 && res.programs.every((p) => sel.has(p.program));
+    const addr = (p) => {
+      const o = outOf(p), base = `http://${location.hostname}/stream/<new id>`;
+      if (o === "udp") return outAddr(udpOrder.indexOf(p.program));
+      if (o === "http_ts") return base + "/index.ts";
+      if (o === "hls") return base + "/index.m3u8";
+      return base + "/index.ts + .m3u8";
+    };
+    const tick = (checked, on, title) => h("input", {type: "checkbox", checked, title, onchange: (e) => on(e.target.checked)});
     list.replaceChildren(h("div", {class: "head", style: "margin-bottom:16px"}, h("div", {}, h("h2", {}, `Channels found (${res.programs.length})`), h("div", {class: "small", style: "color:#86efac;margin-top:4px"}, scanSummary(res))),
-      h("div", {class: "row", style: "gap:8px"}, h("button", {class: "btn", onclick: () => { res.programs.forEach((p) => sel.add(p.program)); drawList(); }}, "Select all"), h("button", {class: "btn", onclick: () => { sel.clear(); drawList(); }}, "Select none"))),
-      h("div", {class: "tablewrap"}, h("table", {class: "t"}, h("thead", {}, h("tr", {}, ["Status", "Channel", "Program", "Video", "Audio", "Bitrate", "Lost packets", "Output address", "Import"].map((x) => h("th", {}, x)))),
-        h("tbody", {}, res.programs.map((p) => { const on = sel.has(p.program); const i = order.indexOf(p.program);
-          return h("tr", {}, h("td", {}, livePill(p)), h("td", {style: "color:#fff;font-weight:500"}, p.name || "-"), h("td", {class: "mono small"}, p.program), h("td", {}, p.video), h("td", {}, p.audio),
+      h("div", {class: "row", style: "gap:8px"}, h("button", {class: "btn", onclick: () => { res.programs.filter((p) => p.live).forEach((p) => sel.add(p.program)); drawTop(); drawList(); }}, "Select live"),
+        h("button", {class: "btn", onclick: () => { sel.clear(); drawTop(); drawList(); }}, "Select none"))),
+      h("div", {class: "tablewrap"}, h("table", {class: "t", style: "min-width:1150px"}, h("thead", {}, h("tr", {},
+        h("th", {}, tick(allOn, (v) => { res.programs.forEach((p) => (v ? sel.add(p.program) : sel.delete(p.program))); drawTop(); drawList(); }, "Select all")),
+        ...["Status", "Channel name", "Program", "Video", "Audio", "Bitrate", "Lost", "Output", "Address"].map((x) => h("th", {}, x)))),
+        h("tbody", {}, res.programs.map((p) => { const on = sel.has(p.program);
+          return h("tr", {class: on ? "" : "dim"},
+            h("td", {}, tick(on, (v) => { v ? sel.add(p.program) : sel.delete(p.program); drawTop(); drawList(); })),
+            h("td", {}, livePill(p)),
+            h("td", {style: "min-width:200px"}, txt(nameOf(p), (x) => { rowName[p.program] = x; }, {placeholder: `Program ${p.program}`}),
+              p.provider ? h("div", {class: "sub"}, p.provider) : null),
+            h("td", {class: "mono small"}, p.program), h("td", {}, p.video), h("td", {}, p.audio),
             h("td", {}, p.kbps ? kbps(p.kbps) : "-"), h("td", {}, h("span", {class: "pill " + (p.lost ? "warn" : "live")}, p.lost ? p.lost + " lost" : "0")),
-            h("td", {class: "mono small"}, on ? outAddr(i) : h("span", {class: "mute"}, "Not imported")),
-            h("td", {}, toggle(on, (x) => { x ? sel.add(p.program) : sel.delete(p.program); drawList(); })));
+            h("td", {style: "min-width:190px"}, select(OUTS, outOf(p), (x) => { rowOut[p.program] = x; drawTop(); drawList(); }, {disabled: !on})),
+            h("td", {class: "mono small"}, on ? addr(p) : h("span", {class: "mute"}, "Not imported")));
         })))),
-      h("p", {class: "small mute"}, `Measured for ${res.seconds_measured} seconds.`));
+      h("p", {class: "small mute"}, `Measured for ${res.seconds_measured} seconds. Names come from the stream's SDT; type your own where it is empty.`));
     foot.replaceChildren(h("span", {class: "mute"}, `${sel.size} of ${res.programs.length} channels selected`),
       h("label", {style: "flex-direction:row;align-items:center;gap:8px"}, h("input", {type: "checkbox", checked: st.start, onchange: (e) => st.start = e.target.checked}), "Start them now"),
       h("a", {class: "btn", href: "#/streams"}, "Cancel"),
@@ -869,7 +895,7 @@ async function pageSplit(params) {
     stopCount(); scanning = false; drawTop(); if (res) drawList();
   }
   async function create() {
-    const progs = res.programs.filter((p) => sel.has(p.program)).map((p) => ({program: p.program, name: p.name}));
+    const progs = res.programs.filter((p) => sel.has(p.program)).map((p) => ({program: p.program, name: nameOf(p).trim(), output: outOf(p)}));
     try {
       const r = await post("/api/split", {url: st.url, input_nic: st.nic, mode: st.mode, prefix: st.prefix, first_output: st.first, step: st.step, output_nic: st.outNic, profile_id: st.profile, gpu: st.gpu, programs: progs, start: st.start});
       toast(`${r.created.length} channels created`); location.hash = "#/streams";

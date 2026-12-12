@@ -165,3 +165,5 @@ textarea{resize:vertical}
 .side nav .grpi a{padding:8px 10px;border-radius:8px;color:var(--soft);text-decoration:none;font-size:13.5px}
 .side nav .grpi a.on{background:var(--act);color:#fff;font-weight:500}
 .side nav{gap:0}
+tr.dim td{opacity:.55}
+th input[type=checkbox],td input[type=checkbox]{width:20px;height:20px}
