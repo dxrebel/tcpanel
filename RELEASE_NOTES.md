@@ -1,1 +1,1 @@
-DVB page now shows every tuner live: Free, Used by Astra, or Panel, with signal and quality. Reading is done in a separate process and skips tuners Astra is using, so it never disturbs Astra or freezes the panel.
+DVB tuners now have their own page: open a tuner, see its live signal, scan it and add its channels right there — separate from the Input/Split page. Channel list shows Astra-style detail (program, CAS, PIDs, language).
