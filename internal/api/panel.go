@@ -54,6 +54,7 @@ func (s *Server) panelRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("DELETE /api/logos/{name}", s.auth(s.deleteLogo))
 	mux.HandleFunc("GET /api/logos/{name}/image", s.auth(s.logoImage))
 	mux.HandleFunc("POST /api/split", s.auth(s.split))
+	s.dvbRoutes(mux)
 	mux.HandleFunc("GET /api/network", s.auth(s.getNetwork))
 	mux.HandleFunc("POST /api/network", s.auth(s.saveNetwork))
 	mux.HandleFunc("GET /api/events", s.auth(s.events))
@@ -646,7 +647,16 @@ func (s *Server) scanInput(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	low := strings.ToLower(u)
-	if strings.HasPrefix(low, "udp://") || strings.HasPrefix(low, "rtp://") {
+	if strings.HasPrefix(low, "dvb://") {
+		tmp := -int(time.Now().UnixNano()%1000000000) - 1
+		lu, err := s.Mgr.DVBAttach(tmp, u, 10)
+		if err != nil {
+			http.Error(w, err.Error(), 400)
+			return
+		}
+		defer s.Mgr.Relay.Detach(tmp)
+		u, q.NIC = lu, ""
+	} else if strings.HasPrefix(low, "udp://") || strings.HasPrefix(low, "rtp://") {
 		if q.NIC != "" && !net4(q.NIC) {
 			http.Error(w, "bad card address", 400)
 			return
@@ -683,24 +693,27 @@ func (s *Server) scanInput(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, msg, 502)
 		return
 	}
-	// names: ffprobe often stops before the SDT arrives, so read it ourselves
-	missing := false
+	// names (ffprobe often stops before the SDT arrives) and scrambled channels:
+	// read the raw TS ourselves
+	missing := strings.HasPrefix(u, "udp://")
 	for _, p := range res.Programs {
 		if p.Name == "" && p.Number > 0 {
 			missing = true
 		}
 	}
 	if missing {
-		if sdt, err := scan.ReadSDT(ctx, u, q.NIC, 5*time.Second); err == nil {
+		if info, err := scan.ReadInfo(ctx, u, q.NIC, 4*time.Second); err == nil {
 			for i := range res.Programs {
-				if sv, ok := sdt[res.Programs[i].Number]; ok {
-					if res.Programs[i].Name == "" {
-						res.Programs[i].Name = sv.Name
+				p := &res.Programs[i]
+				if sv, ok := info.Services[p.Number]; ok {
+					if p.Name == "" {
+						p.Name = sv.Name
 					}
-					if res.Programs[i].Provider == "" {
-						res.Programs[i].Provider = sv.Provider
+					if p.Provider == "" {
+						p.Provider = sv.Provider
 					}
 				}
+				p.Scrambled, p.Encrypted = info.Scrambled[p.Number], info.CA[p.Number]
 			}
 		}
 	}

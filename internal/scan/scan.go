@@ -42,6 +42,10 @@ type Program struct {
 	Kbps     int      `json:"kbps"`
 	Lost     int      `json:"lost"`
 	Streams  []Stream `json:"streams"`
+	// Scrambled: the video/audio packets are encrypted (needs a CAM; the
+	// panel cannot play it). Encrypted: the PMT announces conditional access.
+	Scrambled bool `json:"scrambled"`
+	Encrypted bool `json:"encrypted"`
 }
 
 type Result struct {

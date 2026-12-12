@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"tcpanel/internal/dvb"
 	"tcpanel/internal/udprelay"
 	"time"
 
@@ -562,6 +563,7 @@ func (m *Manager) loop(ctx context.Context, c *channel) {
 	defer m.Relay.Detach(id)
 	env := m.Env
 	env.UDPIn = func(u, nic string) (string, error) { return m.Relay.Attach(id, u, nic, 15) }
+	env.DVBIn = func(src string) (string, error) { return m.DVBAttach(id, src, 15) }
 	backoff := time.Second
 	src := 0
 	fails := 0
@@ -885,4 +887,39 @@ func (m *Manager) scheduleLoop() {
 			}
 		}
 	}
+}
+
+// TuneOf converts a saved adapter to tuner settings.
+func TuneOf(a model.Adapter) dvb.Tune {
+	return dvb.Tune{Adapter: a.Adapter, System: a.System, FreqMHz: a.FreqMHz, Pol: a.Pol, SymbolRate: a.SymbolRate,
+		Modulation: a.Modulation, LNB: a.LNB, LOF1: a.LOF1, LOF2: a.LOF2, SLOF: a.SLOF, Diseqc: a.Diseqc, StreamID: a.StreamID}
+}
+
+// DVBKey is the relay key of a tuner adapter.
+func DVBKey(id int) string { return fmt.Sprintf("dvb:%d", id) }
+
+// DVBAttach gives consumer id a local URL with the whole transponder of
+// dvb://<adapter id>; the tuner is tuned on first use and shared.
+func (m *Manager) DVBAttach(id int, src string, timeoutSec int) (string, error) {
+	aid, err := strconv.Atoi(strings.TrimPrefix(strings.ToLower(strings.TrimSpace(src)), "dvb://"))
+	if err != nil {
+		return "", fmt.Errorf("DVB input must look like dvb://<adapter id>")
+	}
+	a := m.Config().Adapter(aid)
+	if a == nil {
+		return "", fmt.Errorf("DVB adapter %d is not in the panel", aid)
+	}
+	if !a.Enabled {
+		return "", fmt.Errorf("DVB adapter %q is disabled", a.Name)
+	}
+	ad := *a
+	return m.Relay.AttachReader(id, DVBKey(aid), func() (io.ReadCloser, error) {
+		tu, st, err := dvb.Open(TuneOf(ad), 8*time.Second)
+		if err != nil {
+			m.Event(true, "adapter %s: %v", ad.Name, err)
+			return nil, err
+		}
+		m.Event(false, "adapter %s locked (signal %d%%, quality %d%%)", ad.Name, st.Signal, st.Quality)
+		return tu, nil
+	}, timeoutSec)
 }

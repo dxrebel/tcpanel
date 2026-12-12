@@ -146,3 +146,11 @@ Look: dark theme, green accent (#4ade80), Inter + Space Grotesk fonts, large tou
 - Relay fix: unicast inputs share one socket whatever card was named (key = host:port; card only for multicast). v16 opened two sockets when one channel had udp://card@ip:port and another udp://@ip:port -> stealing again. Test: internal/udprelay/udprelay_test.go.
 - Outputs: HTTP-type outputs (HTTP-TS, HLS, DASH, MSS, JPEG) get "Viewers come in through card" (Output.NIC). When set, only requests arriving on that card's IP (or loopback) are served (api.cardAllowed), and links show that IP. UDP keeps "Send out through card" (localaddr; Linux picks the card of the source IP for multicast).
 - Split: "Inputs already in the panel" list (grouped by SourceKey: udp host:port ignoring card/query), Rescan/Edit buttons; after a scan, channels already added (same input+program, or same name) are marked "Already added · #id", left unticked; server skips them unless force=true and returns "skipped". Output card applies to HTTP outputs too. /api/config returns stream_listen.
+
+## v18 — DVB tuners (no descrambling)
+- internal/dvb: Linux DVB v5 ioctls (FE_SET_PROPERTY with dtv_property 76 bytes, legacy FE_READ_* stats, tone/voltage, DiSEqC 1.0 committed), demux pid 0x2000 -> dvr0 full transponder. Devices() lists /dev/dvb/adapter*, name via FE_GET_INFO, busy = RDWR open gives EBUSY (Astra). Peek() reads signal read-only (works on Astra's cards).
+- model.Config.Adapters (dvb://<adapter id> as stream source). udprelay.AttachReader shares one tuner between channels; Reset on settings change; a dead reader is dropped and reopened.
+- API /api/dvb (devices + adapters + stats), POST/PUT/DELETE /api/dvb/adapters, POST /api/dvb/test (tune 8 s, lock + S/Q + kbps). Scan of dvb:// goes through the relay.
+- scan.ReadInfo: PAT/PMT/SDT, scrambled programs (TSC bits on ES packets) and CA descriptors; UI shows "Scrambled", split does not select them.
+- CAM/softcam menu removed: user asked for NewCAMd/OSCam with a third-party Tata Play share; declined (card sharing, no redistribution rights). Do not add descrambling.
+- Not tested on real hardware yet (sandbox has no tuner). First test: adapter 12 (TBS 6909, free in Astra), 12000 H 32720 DVB-S2, universal LNB.

@@ -169,3 +169,9 @@ tr.dim td{opacity:.55}
 th input[type=checkbox],td input[type=checkbox]{width:20px;height:20px}
 tr.sel td{background:rgba(74,222,128,.06)}
 a.pill{text-decoration:none}
+.dvbgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(340px,1fr));gap:16px;margin-bottom:16px}
+.dvbcard{padding:18px}
+.sigrow{display:grid;grid-template-columns:16px 1fr 40px;gap:8px;align-items:center;margin:3px 0}
+.sigbar{height:10px;background:#1f2937;border-radius:5px;overflow:hidden}.sigbar>div{height:100%}
+.chanchips{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
+.chanchip{font-size:12px;padding:3px 8px;border:1px solid #2f6b45;border-radius:6px;color:#bbf7d0;text-decoration:none}

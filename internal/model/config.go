@@ -36,6 +36,45 @@ type Config struct {
 	AudioPresets []AudioPreset `json:"audio_presets"`
 	Categories   []Category    `json:"categories"`
 	Bouquets     []Bouquet     `json:"bouquets"`
+	Adapters     []Adapter     `json:"adapters"` // DVB tuners; streams use them as dvb://<id>
+}
+
+// Adapter is one tuned DVB-S/S2 transponder (like an Astra adapter).
+type Adapter struct {
+	ID         int    `json:"id"`
+	Name       string `json:"name"`
+	Enabled    bool   `json:"enabled"`
+	Adapter    int    `json:"adapter"`     // /dev/dvb/adapterN
+	System     string `json:"system"`      // dvbs | dvbs2
+	FreqMHz    int    `json:"freq_mhz"`    // 11760
+	Pol        string `json:"pol"`         // H V L R
+	SymbolRate int    `json:"symbol_rate"` // kBaud 34270
+	Modulation string `json:"modulation"`  // auto qpsk 8psk 16apsk 32apsk
+	LNB        string `json:"lnb"`         // universal | c | single
+	LOF1       int    `json:"lof1"`
+	LOF2       int    `json:"lof2"`
+	SLOF       int    `json:"slof"`
+	Diseqc     int    `json:"diseqc"` // 0 none, 1..4
+	StreamID   int    `json:"stream_id"`
+}
+
+func (c *Config) Adapter(id int) *Adapter {
+	for i := range c.Adapters {
+		if c.Adapters[i].ID == id {
+			return &c.Adapters[i]
+		}
+	}
+	return nil
+}
+
+func (c *Config) NextAdapterID() int {
+	n := 0
+	for _, a := range c.Adapters {
+		if a.ID > n {
+			n = a.ID
+		}
+	}
+	return n + 1
 }
 
 func Load(path string) (*Config, error) {
@@ -74,6 +113,13 @@ func (c *Config) Check() error {
 		if strings.TrimSpace(s.Name) == "" {
 			return fmt.Errorf("stream %d has no name", s.ID)
 		}
+	}
+	seen = map[int]bool{}
+	for _, a := range c.Adapters {
+		if seen[a.ID] || a.ID <= 0 {
+			return fmt.Errorf("adapter id %d is missing or used twice", a.ID)
+		}
+		seen[a.ID] = true
 	}
 	return nil
 }

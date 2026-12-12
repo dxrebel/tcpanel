@@ -99,8 +99,7 @@ const MENU = [
   ["server", "SERVER", [["network", "Network cards"], ["settings", "Ports and API token"]]],
   ["stream", "STREAM", [["streams", "Streams"], ["stream/new", "Add stream"], ["split", "Split input (MPTS)"]]],
   ["profile", "PROFILE", [["profiles", "Profiles, logos, audio"]]],
-  ["dvb", "DVB", [["planned/dvb", "DVB tuners"]]],
-  ["cam", "CAM", [["planned/cam", "CAM / descrambling"]]],
+  ["dvb", "DVB", [["dvb", "DVB tuners"], ["dvb/new", "Add adapter"]]],
   ["vod", "VOD", [["planned/vod", "Movies and series"]]],
   ["proxy", "PROXY", [["planned/proxy", "Proxy and edge servers"]]],
   ["category", "CATEGORY", [["categories", "Categories"]]],
@@ -115,7 +114,6 @@ const MENU = [
 ];
 const PLANNED = {
   dvb: ["DVB tuners", "Read channels straight from DVB-S/S2/T/C tuner cards in the server (frequency, symbol rate, polarisation), scan transponders and send each channel to the transcoder."],
-  cam: ["CAM / descrambling", "Connect a CI module or a softcam (CCcam/newcamd/oscam) to descramble paid satellite channels before transcoding. Only for channels you have the rights to."],
   vod: ["Movies and series", "Upload or watch-folder for movie and series files, metadata from TMDB, transcode to HLS once, and give them to subscribers."],
   proxy: ["Proxy and edge servers", "Separate stream servers (load balancers) that pull channels from this transcoder and serve viewers, so the main panel and the origin are never exposed. Server IPs can be changed."],
   nginx: ["Web server and SSL", "Nginx in front of the panel and the stream outputs: HTTPS certificates (Let's Encrypt), domains, rate limits and caching for HLS."],
@@ -150,7 +148,7 @@ function route() {
   renderNav(path || "dashboard");
   const v = $("view"); v.replaceChildren(h("div", {class: "empty"}, "Loading..."));
   const pages = {dashboard: () => pageDashboard(false), streams: () => pageDashboard(true), stream: () => pageEditor(parts[1]),
-    profiles: pageProfiles, profile: () => pageProfileEditor(parts[1]), split: () => pageSplit(params), network: pageNetwork, logs: () => pageLogs(params), settings: pageSettings, updates: pageUpdates,
+    profiles: pageProfiles, profile: () => pageProfileEditor(parts[1]), split: () => pageSplit(params), dvb: () => pageDVB(parts[1]), network: pageNetwork, logs: () => pageLogs(params), settings: pageSettings, updates: pageUpdates,
     categories: pageCategories, bouquets: pageBouquets, planned: () => pagePlanned(parts[1])};
   (pages[r] || pages.dashboard)().catch((e) => v.replaceChildren(h("div", {class: "errbox"}, e.message)));
 }
@@ -398,7 +396,8 @@ function countdown(el, secs, prefix = "Reading the input") {
   const t = setInterval(() => { left--; el.textContent = left > 0 ? `${prefix}... ${left} s` : `${prefix}... almost done`; }, 1000);
   return () => clearInterval(t);
 }
-const livePill = (p) => h("span", {class: "pill " + (p.live ? "live" : "bad")}, p.live ? "Live" : "Off (no data)");
+const livePill = (p) => p.scrambled ? h("span", {class: "pill bad", title: "The packets are encrypted; the panel cannot play this channel"}, "Scrambled")
+  : h("span", {class: "pill " + (p.live ? "live" : "bad")}, p.live ? "Live" : "Off (no data)");
 const scanSummary = (r) => { const live = r.programs.filter((p) => p.live).length; return `${r.programs.length} channel${r.programs.length === 1 ? "" : "s"}: ${live} live, ${r.programs.length - live} off`; };
 function stat(label, v, sub) { return h("div", {class: "card stat"}, h("div", {class: "small mute"}, label), h("div", {class: "v"}, v), h("div", {class: "small mute"}, sub)); }
 function meter(label, right, pct, color) {
@@ -922,7 +921,7 @@ async function pageSplit(params) {
     const ex = (p) => exc.get(p.program);
     const tick = (checked, on, title) => h("input", {type: "checkbox", checked, title, onchange: (e) => on(e.target.checked)});
     list.replaceChildren(h("div", {class: "head", style: "margin-bottom:16px"}, h("div", {}, h("h2", {}, `Channels found (${res.programs.length})`), h("div", {class: "small", style: "color:#86efac;margin-top:4px"}, scanSummary(res))),
-      h("div", {class: "row", style: "gap:8px"}, h("button", {class: "btn", onclick: () => { res.programs.filter((p) => p.live && !ex(p)).forEach((p) => sel.add(p.program)); drawTop(); drawList(); }}, "Select live (new only)"),
+      h("div", {class: "row", style: "gap:8px"}, h("button", {class: "btn", onclick: () => { res.programs.filter((p) => p.live && !p.scrambled && !ex(p)).forEach((p) => sel.add(p.program)); drawTop(); drawList(); }}, "Select live (new only)"),
         h("button", {class: "btn", onclick: () => { sel.clear(); drawTop(); drawList(); }}, "Select none"))),
       h("div", {class: "tablewrap"}, h("table", {class: "t", style: "min-width:1150px"}, h("thead", {}, h("tr", {},
         h("th", {}, tick(allOn, (v) => { res.programs.forEach((p) => (v ? sel.add(p.program) : sel.delete(p.program))); drawTop(); drawList(); }, "Select all")),
@@ -948,7 +947,7 @@ async function pageSplit(params) {
   async function doScan() {
     if (!st.url) return toast("Enter the input address", true);
     scanning = true; drawSaved(); drawTop(); stopCount = countdown(scanMsg, 10);
-    try { res = await post("/api/scan", {url: st.url, nic: st.nic, seconds: 5}); sel = new Set(res.programs.filter((p) => p.live && !existing(p)).map((p) => p.program)); scanMsg.textContent = ""; }
+    try { res = await post("/api/scan", {url: st.url, nic: st.nic, seconds: 5}); sel = new Set(res.programs.filter((p) => p.live && !p.scrambled && !existing(p)).map((p) => p.program)); scanMsg.textContent = ""; }
     catch (e) { scanMsg.textContent = ""; list.replaceChildren(h("h2", {}, "Channels found"), h("div", {class: "errbox"}, e.message)); toast("Scan failed", true); }
     stopCount(); scanning = false; drawSaved(); drawTop(); if (res) drawList();
   }
@@ -1137,3 +1136,107 @@ async function pageUpdates() {
 }
 
 (async () => { try { const r = await api("/api/me"); csrf = r.csrf; showApp(r.user); } catch { showLogin(); } })();
+
+// ------------------------------------------------------------------ DVB tuners
+function sigBar(label, pct) {
+  pct = Math.max(0, Math.min(100, pct || 0));
+  const col = pct >= 60 ? "#4ade80" : pct >= 35 ? "#facc15" : "#f87171";
+  return h("div", {class: "sigrow"}, h("span", {class: "mute small"}, label),
+    h("div", {class: "sigbar"}, h("div", {style: `width:${pct}%;background:linear-gradient(90deg,#f87171,#facc15 40%,${col})`})), h("span", {class: "small mono"}, pct + "%"));
+}
+function tpLine(a) { return `${a.freq_mhz} ${a.pol} ${a.symbol_rate} · ${a.system === "dvbs" ? "DVB-S" : "DVB-S2"}${a.diseqc ? " · DiSEqC " + a.diseqc : ""}`; }
+
+async function pageDVB(sub) {
+  await loadCfg();
+  if (sub) return dvbEditor(sub);
+  const v = $("view");
+  const grid = h("div", {class: "dvbgrid"}), devs = h("section", {class: "card"});
+  v.replaceChildren(h("div", {class: "head"}, h("div", {}, h("h1", {}, "DVB tuners"), h("div", {class: "mute small"}, "Tune a transponder on a free tuner card, scan it and add its channels. Cards another program (Astra) uses are only watched, never touched.")),
+    h("a", {class: "btn primary", href: "#/dvb/new"}, "+ Add adapter")), grid, devs);
+  async function refresh() {
+    let d; try { d = await api("/api/dvb"); } catch (e) { grid.replaceChildren(h("div", {class: "errbox"}, e.message)); return; }
+    const ads = d.adapters || [];
+    grid.replaceChildren(...(ads.length ? ads.map((a) => {
+      const st = a.stats || {};
+      const state = !a.enabled ? ["Disabled", "mute"] : a.open ? (st.lock ? ["Locked", "live"] : ["No lock", "bad"]) : a.error ? ["Error", "bad"] : ["Idle", "mute"];
+      return h("section", {class: "card dvbcard"},
+        h("div", {class: "row", style: "justify-content:space-between;align-items:flex-start"},
+          h("div", {}, h("div", {style: "font-weight:600;color:#fff"}, a.name), h("div", {class: "small mute mono"}, `adapter ${a.adapter} · ${tpLine(a)}`)),
+          h("span", {class: "pill " + state[1]}, state[0])),
+        a.stats_ok ? h("div", {style: "margin:10px 0 4px"}, sigBar("S", st.signal), sigBar("Q", st.quality),
+          h("div", {class: "small mono mute"}, `ber:${st.ber} unc:${st.unc}${a.open ? " · " + kbps(a.kbps) : ""}`)) : null,
+        a.error ? h("div", {class: "small", style: "color:#fca5a5;margin-top:6px"}, a.error) : null,
+        !a.open && a.enabled && !a.error ? h("div", {class: "small mute", style: "margin-top:6px"}, "The tuner is tuned when one of its channels starts.") : null,
+        h("div", {class: "chanchips"}, (a.channels || []).map((c) => h("a", {href: `#/stream/${c.id}`, class: "chanchip"}, c.name))),
+        h("div", {class: "row", style: "gap:8px;margin-top:10px"},
+          h("a", {class: "btn small primary", href: `#/split?url=${encodeURIComponent("dvb://" + a.id)}&scan=1`}, "Scan channels"),
+          h("a", {class: "btn small", href: `#/dvb/${a.id}`}, "Edit")));
+    }) : [h("section", {class: "card"}, h("div", {class: "mute"}, "No adapters yet. Pick a free tuner below and add one."))]));
+    const used = new Map(ads.map((a) => [a.adapter, a]));
+    devs.replaceChildren(h("h2", {}, `Tuner cards in this server (${(d.devices || []).length})`),
+      h("div", {class: "tablewrap"}, h("table", {class: "t"}, h("thead", {}, h("tr", {}, ["Tuner", "Card", "State", "Signal", ""].map((x) => h("th", {}, x)))),
+        h("tbody", {}, (d.devices || []).map((x) => {
+          const a = used.get(x.adapter);
+          const state = a ? h("span", {class: "pill live"}, "Panel: " + a.name) : x.busy ? h("span", {class: "pill warn"}, "Used by " + (x.busy_by || "another program")) : h("span", {class: "pill"}, "Free");
+          return h("tr", {}, h("td", {class: "mono"}, x.adapter), h("td", {class: "small"}, x.name || "-"), h("td", {}, state),
+            h("td", {class: "small mono"}, x.stats_ok ? `S ${x.stats.signal}% · Q ${x.stats.quality}%${x.stats.lock ? " · lock" : ""}` : "-"),
+            h("td", {}, !a && !x.busy ? h("a", {class: "btn small", href: `#/dvb/new?adapter=${x.adapter}`}, "Add") : null));
+        })))));
+  }
+  await refresh(); timer = setInterval(refresh, 3000);
+}
+
+async function dvbEditor(sub) {
+  const isNew = sub.startsWith("new");
+  const q = new URLSearchParams(location.hash.split("?")[1] || "");
+  let d = {devices: [], adapters: []}; try { d = await api("/api/dvb"); } catch {}
+  const orig = isNew ? null : (d.adapters || []).find((a) => String(a.id) === sub);
+  if (!isNew && !orig) { $("view").replaceChildren(h("div", {class: "errbox"}, "Adapter not found")); return; }
+  const a = orig ? JSON.parse(JSON.stringify(orig)) : {name: "", enabled: true, adapter: Number(q.get("adapter") ?? ((d.devices || []).find((x) => !x.busy) || {}).adapter ?? 0),
+    system: "dvbs2", freq_mhz: 11760, pol: "V", symbol_rate: 34270, modulation: "auto", lnb: "universal", lof1: 9750, lof2: 10600, slof: 11700, diseqc: 0, stream_id: 0};
+  ["open", "kbps", "stats", "stats_ok", "error", "channels"].forEach((k) => delete a[k]);
+  const v = $("view"); const left = h("div", {class: "col"}), result = h("div", {class: "mute small"}, "Test tunes the card for a few seconds and shows the lock and signal.");
+  v.replaceChildren(h("div", {class: "head"}, h("div", {}, h("h1", {}, isNew ? "Add DVB adapter" : "Edit " + a.name), h("div", {class: "mute small"}, "One adapter = one tuner locked to one transponder. Its channels are added with Scan."))),
+    h("div", {class: "editor"}, left, h("div", {class: "sticky"}, h("section", {class: "card"}, h("h2", {}, "Test the lock"), result,
+      h("div", {class: "actions", style: "justify-content:flex-start"}, h("button", {class: "btn", onclick: test}, "Test lock"))))));
+  const devOpts = (d.devices || []).map((x) => [x.adapter, `${x.adapter} · ${x.name || "tuner"}${x.busy ? " · used by " + (x.busy_by || "another program") : ""}`]);
+  function draw() {
+    left.replaceChildren(
+      h("section", {class: "card sect"}, h("h2", {}, "General"),
+        h("div", {class: "grid2"}, field("Name", txt(a.name, (x) => a.name = x, {placeholder: "e.g. 12-12000-H-32720"})),
+          field("Tuner", select(devOpts.length ? devOpts : [[a.adapter, String(a.adapter)]], a.adapter, (x) => a.adapter = Number(x)), "Tuners used by Astra cannot be tuned here.")),
+        h("label", {style: "flex-direction:row;align-items:center;gap:8px"}, h("input", {type: "checkbox", checked: a.enabled, onchange: (e) => a.enabled = e.target.checked}), "Enabled")),
+      h("section", {class: "card sect"}, h("h2", {}, "Transponder"),
+        h("div", {class: "grid2"}, field("Type", chips([["dvbs2", "DVB-S2"], ["dvbs", "DVB-S"]], (k) => a.system === k, (k) => { a.system = k; draw(); })),
+          field("Polarisation", chips([["H", "Horizontal"], ["V", "Vertical"], ["L", "Left"], ["R", "Right"]], (k) => a.pol === k, (k) => { a.pol = k; draw(); }))),
+        h("div", {class: "grid3"}, field("Frequency (MHz)", num(a.freq_mhz, (x) => a.freq_mhz = x, {placeholder: "11760"})),
+          field("Symbol rate (kS/s)", num(a.symbol_rate, (x) => a.symbol_rate = x, {placeholder: "34270"})),
+          field("Modulation", select([["auto", "Auto"], ["qpsk", "QPSK"], ["8psk", "8PSK"], ["16apsk", "16APSK"], ["32apsk", "32APSK"]], a.modulation, (x) => a.modulation = x)))),
+      h("section", {class: "card sect"}, h("h2", {}, "LNB"),
+        field("LNB type", chips([["universal", "Universal Ku (9750/10600)"], ["c", "C-band (5150)"], ["single", "Single LOF"]], (k) => a.lnb === k, (k) => { a.lnb = k; if (k === "c") a.lof1 = 5150; if (k === "universal") { a.lof1 = 9750; a.lof2 = 10600; a.slof = 11700; } draw(); })),
+        a.lnb === "universal" ? h("div", {class: "grid3"}, field("LOF low (MHz)", num(a.lof1, (x) => a.lof1 = x)), field("LOF high (MHz)", num(a.lof2, (x) => a.lof2 = x)), field("Switch (MHz)", num(a.slof, (x) => a.slof = x)))
+          : h("div", {class: "grid3"}, field("LOF (MHz)", num(a.lof1, (x) => a.lof1 = x))),
+        h("div", {class: "grid2"}, field("DiSEqC port", select([[0, "None"], [1, "1"], [2, "2"], [3, "3"], [4, "4"]], a.diseqc, (x) => a.diseqc = Number(x))),
+          field("Stream ID (multistream, 0 = off)", num(a.stream_id, (x) => a.stream_id = x)))),
+      h("div", {class: "actions"},
+        isNew ? null : h("button", {class: "btn danger", onclick: async () => { if (!confirm(`Delete ${a.name}?`)) return; try { await post(`/api/dvb/adapters/${a.id}`, {}, "DELETE"); toast("Deleted"); location.hash = "#/dvb"; } catch (e) { toast(e.message, true); } }}, "Delete"),
+        h("a", {class: "btn", href: "#/dvb"}, "Cancel"),
+        h("button", {class: "btn primary", onclick: save}, "Save")));
+  }
+  async function test() {
+    result.replaceChildren(h("span", {class: "mute"}, "Tuning..."));
+    try {
+      const r = await post("/api/dvb/test", a);
+      if (!r.lock) { result.replaceChildren(h("div", {class: "errbox"}, r.error || "No lock")); return; }
+      result.replaceChildren(h("div", {class: "okbox"}, `Locked · ${kbps(r.kbps)}`), sigBar("S", r.stats.signal), sigBar("Q", r.stats.quality), h("div", {class: "small mono mute"}, `ber:${r.stats.ber} unc:${r.stats.unc}`));
+    } catch (e) { result.replaceChildren(h("div", {class: "errbox"}, e.message)); }
+  }
+  async function save() {
+    if (!a.name) a.name = `${a.adapter}-${a.freq_mhz}-${a.pol}-${a.symbol_rate}`;
+    try {
+      const r = await post(isNew ? "/api/dvb/adapters" : `/api/dvb/adapters/${a.id}`, a, isNew ? "POST" : "PUT");
+      toast(r.restarted ? `Saved, ${r.restarted} channels restarted` : "Saved"); location.hash = isNew ? `#/split?url=${encodeURIComponent("dvb://" + r.id)}&scan=1` : "#/dvb";
+    } catch (e) { toast(e.message, true); }
+  }
+  draw();
+}

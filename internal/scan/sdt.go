@@ -182,35 +182,7 @@ func parseSDT(ctx context.Context, r io.Reader) map[int]Service {
 			continue
 		}
 		secNo, lastSec := int(s[6]), int(s[7])
-		for i := 11; i+5 <= 3+slen-4; {
-			sid := int(s[i])<<8 | int(s[i+1])
-			dlen := int(s[i+3]&0x0F)<<8 | int(s[i+4])
-			d := i + 5
-			end := d + dlen
-			if end > 3+slen-4 {
-				break
-			}
-			for d+2 <= end {
-				tag, l := s[d], int(s[d+1])
-				if d+2+l > end {
-					break
-				}
-				if tag == 0x48 && l >= 3 { // service_descriptor
-					body := s[d+2 : d+2+l]
-					st := int(body[0])
-					pl := int(body[1])
-					if 2+pl < len(body) {
-						prov := body[2 : 2+pl]
-						nl := int(body[2+pl])
-						if 3+pl+nl <= len(body) {
-							out[sid] = Service{Name: dvbText(body[3+pl : 3+pl+nl]), Provider: dvbText(prov), Type: st}
-						}
-					}
-				}
-				d += 2 + l
-			}
-			i = end
-		}
+		sdtSection(s, out)
 		seen[secNo] = true
 		last = lastSec
 		if last >= 0 && len(seen) > last && len(out) > 0 {
@@ -218,6 +190,164 @@ func parseSDT(ctx context.Context, r io.Reader) map[int]Service {
 		}
 	}
 	return out
+}
+
+// sdtSection reads the services of one complete SDT section.
+func sdtSection(s []byte, out map[int]Service) {
+	slen := len(s) - 3
+	for i := 11; i+5 <= 3+slen-4; {
+		sid := int(s[i])<<8 | int(s[i+1])
+		dlen := int(s[i+3]&0x0F)<<8 | int(s[i+4])
+		d := i + 5
+		end := d + dlen
+		if end > 3+slen-4 {
+			break
+		}
+		for d+2 <= end {
+			tag, l := s[d], int(s[d+1])
+			if d+2+l > end {
+				break
+			}
+			if tag == 0x48 && l >= 3 { // service_descriptor
+				body := s[d+2 : d+2+l]
+				st := int(body[0])
+				pl := int(body[1])
+				if 2+pl < len(body) {
+					prov := body[2 : 2+pl]
+					nl := int(body[2+pl])
+					if 3+pl+nl <= len(body) {
+						out[sid] = Service{Name: dvbText(body[3+pl : 3+pl+nl]), Provider: dvbText(prov), Type: st}
+					}
+				}
+			}
+			d += 2 + l
+		}
+		i = end
+	}
+}
+
+// Info is what ReadInfo finds in the raw TS.
+type Info struct {
+	Services  map[int]Service
+	Scrambled map[int]bool // program -> its video/audio packets are scrambled
+	CA        map[int]bool // program -> PMT has a CA descriptor (encrypted service)
+}
+
+// ReadInfo reads the TS for `wait`: SDT names, and which programs are
+// scrambled (encrypted channels cannot be played without a CAM).
+func ReadInfo(ctx context.Context, rawURL, nicIP string, wait time.Duration) (Info, error) {
+	ctx, cancel := context.WithTimeout(ctx, wait)
+	defer cancel()
+	r, closeFn, err := openTS(ctx, rawURL, nicIP)
+	if err != nil {
+		return Info{}, err
+	}
+	defer closeFn()
+	return parseInfo(ctx, r), nil
+}
+
+func parseInfo(ctx context.Context, r io.Reader) Info {
+	in := Info{Services: map[int]Service{}, Scrambled: map[int]bool{}, CA: map[int]bool{}}
+	br := bufio.NewReaderSize(r, 1<<16)
+	secs := map[int][]byte{}
+	pmtPID := map[int]int{} // pid -> program
+	esProg := map[int]int{} // elementary pid -> program
+	total, scr := map[int]int{}, map[int]int{}
+	pkt := make([]byte, 188)
+	for ctx.Err() == nil {
+		b, err := br.ReadByte()
+		if err != nil {
+			break
+		}
+		if b != 0x47 {
+			continue
+		}
+		pkt[0] = b
+		if _, err := io.ReadFull(br, pkt[1:]); err != nil {
+			break
+		}
+		pid := int(pkt[1]&0x1F)<<8 | int(pkt[2])
+		afc := (pkt[3] >> 4) & 3
+		if afc&1 != 0 { // has payload
+			total[pid]++
+			if pkt[3]&0xC0 != 0 {
+				scr[pid]++
+			}
+		}
+		_, isPMT := pmtPID[pid]
+		if pid != 0 && pid != 0x11 && !isPMT {
+			continue
+		}
+		p := 4
+		if afc == 2 || afc == 3 {
+			p += 1 + int(pkt[4])
+		}
+		if p >= 188 || afc&1 == 0 {
+			continue
+		}
+		payload := pkt[p:]
+		if pkt[1]&0x40 != 0 {
+			ptr := int(payload[0])
+			if 1+ptr > len(payload) {
+				continue
+			}
+			secs[pid] = append([]byte(nil), payload[1+ptr:]...)
+		} else if secs[pid] != nil {
+			secs[pid] = append(secs[pid], payload...)
+		}
+		sec := secs[pid]
+		if len(sec) < 3 {
+			continue
+		}
+		slen := int(sec[1]&0x0F)<<8 | int(sec[2])
+		if len(sec) < 3+slen {
+			continue
+		}
+		s := sec[:3+slen]
+		secs[pid] = nil
+		switch {
+		case pid == 0 && s[0] == 0x00 && slen >= 9: // PAT
+			for i := 8; i+4 <= 3+slen-4; i += 4 {
+				prog := int(s[i])<<8 | int(s[i+1])
+				pp := int(s[i+2]&0x1F)<<8 | int(s[i+3])
+				if prog != 0 {
+					pmtPID[pp] = prog
+				}
+			}
+		case pid == 0x11 && s[0] == 0x42 && slen >= 12:
+			sdtSection(s, in.Services)
+		case isPMT && s[0] == 0x02 && slen >= 13:
+			prog := int(s[3])<<8 | int(s[4])
+			pil := int(s[10]&0x0F)<<8 | int(s[11])
+			if hasCA(s[12:min(12+pil, 3+slen-4)]) {
+				in.CA[prog] = true
+			}
+			for i := 12 + pil; i+5 <= 3+slen-4; {
+				es := int(s[i+1]&0x1F)<<8 | int(s[i+2])
+				il := int(s[i+3]&0x0F)<<8 | int(s[i+4])
+				esProg[es] = prog
+				if hasCA(s[i+5 : min(i+5+il, 3+slen-4)]) {
+					in.CA[prog] = true
+				}
+				i += 5 + il
+			}
+		}
+	}
+	for es, prog := range esProg {
+		if total[es] > 10 && scr[es]*2 > total[es] {
+			in.Scrambled[prog] = true
+		}
+	}
+	return in
+}
+
+func hasCA(desc []byte) bool {
+	for d := 0; d+2 <= len(desc); d += 2 + int(desc[d+1]) {
+		if desc[d] == 0x09 {
+			return true
+		}
+	}
+	return false
 }
 
 // dvbText decodes DVB strings: an optional character table byte first.

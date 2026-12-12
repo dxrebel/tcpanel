@@ -11,6 +11,7 @@ package udprelay
 import (
 	"context"
 	"fmt"
+	"io"
 	"net"
 	"net/url"
 	"strings"
@@ -33,13 +34,16 @@ type user struct {
 
 type source struct {
 	key     string
-	conn    *net.UDPConn
+	conn    *net.UDPConn  // UDP input, or
+	rd      io.ReadCloser // any other TS reader (DVB tuner)
 	out     *net.UDPConn
 	mu      sync.Mutex
 	targets map[int]*net.UDPAddr
 	bytes   atomic.Int64
 	kbps    atomic.Int64
 	packets atomic.Int64
+	err     atomic.Value
+	onDead  func()
 	done    chan struct{}
 }
 
@@ -83,15 +87,135 @@ func (r *Relay) Attach(id int, src, nicIP string, timeoutSec int) (string, error
 		}
 		u = &user{key: key, port: p}
 		r.users[id] = u
-		s.mu.Lock()
-		s.targets[id] = &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: p}
-		s.mu.Unlock()
 	}
+	s.mu.Lock()
+	s.targets[id] = &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: u.port}
+	s.mu.Unlock()
+	return localURL(u.port, timeoutSec), nil
+}
+
+func localURL(port, timeoutSec int) string {
 	q := "fifo_size=1000000&overrun_nonfatal=1&buffer_size=8388608"
 	if timeoutSec > 0 {
 		q += fmt.Sprintf("&timeout=%d", timeoutSec*1000000)
 	}
-	return fmt.Sprintf("udp://@127.0.0.1:%d?%s", u.port, q), nil
+	return fmt.Sprintf("udp://@127.0.0.1:%d?%s", port, q)
+}
+
+// AttachReader is Attach for inputs that are not UDP sockets (a DVB tuner):
+// open is called once for all consumers of key and closed with the last one.
+func (r *Relay) AttachReader(id int, key string, open func() (io.ReadCloser, error), timeoutSec int) (string, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if u, ok := r.users[id]; ok && u.key != key {
+		r.detachLocked(id)
+	}
+	s := r.sources[key]
+	if s == nil {
+		rd, err := open()
+		if err != nil {
+			return "", err
+		}
+		out, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+		if err != nil {
+			rd.Close()
+			return "", err
+		}
+		_ = out.SetWriteBuffer(16 << 20)
+		s = &source{key: key, rd: rd, out: out, targets: map[int]*net.UDPAddr{}, done: make(chan struct{})}
+		dead := s
+		s.onDead = func() { // reader failed: drop it so the next Attach opens it again
+			r.mu.Lock()
+			if r.sources[key] == dead {
+				delete(r.sources, key)
+				close(dead.done)
+				dead.rd.Close()
+				dead.out.Close()
+			}
+			r.mu.Unlock()
+		}
+		go s.readStream()
+		go s.rate()
+		r.sources[key] = s
+	}
+	u := r.users[id]
+	if u == nil {
+		p, err := freePort()
+		if err != nil {
+			return "", err
+		}
+		u = &user{key: key, port: p}
+		r.users[id] = u
+	}
+	s.mu.Lock()
+	s.targets[id] = &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: u.port}
+	s.mu.Unlock()
+	return localURL(u.port, timeoutSec), nil
+}
+
+// readStream cuts a TS byte stream into 7-packet datagrams.
+func (s *source) readStream() {
+	buf := make([]byte, 188*7*64)
+	have := 0
+	var list []*net.UDPAddr
+	for {
+		n, err := s.rd.Read(buf[have:])
+		if err != nil {
+			select {
+			case <-s.done:
+			default:
+				s.err.Store(err.Error())
+				if s.onDead != nil {
+					s.onDead()
+				}
+			}
+			return
+		}
+		have += n
+		// resync on 0x47
+		off := 0
+		for off < have && buf[off] != 0x47 {
+			off++
+		}
+		end := off + (have-off)/1316*1316
+		if end > off {
+			s.bytes.Add(int64(end - off))
+			s.mu.Lock()
+			list = list[:0]
+			for _, a := range s.targets {
+				list = append(list, a)
+			}
+			s.mu.Unlock()
+			for p := off; p < end; p += 1316 {
+				for _, a := range list {
+					_, _ = s.out.WriteToUDP(buf[p:p+1316], a)
+				}
+			}
+		}
+		have = copy(buf, buf[end:have])
+	}
+}
+
+// Err is the reason a reader input stopped ("" while fine).
+func (r *Relay) Err(key string) string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if s := r.sources[key]; s != nil {
+		if e, ok := s.err.Load().(string); ok {
+			return e
+		}
+	}
+	return ""
+}
+
+// KbpsKey is the bitrate of an open input by key (0 if not open).
+func (r *Relay) KbpsKey(key string) (float64, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if s := r.sources[key]; s != nil {
+		return float64(s.kbps.Load()), true
+	}
+	return 0, false
 }
 
 // Detach stops copying to consumer id; the input is closed when nobody uses it.
@@ -118,7 +242,12 @@ func (r *Relay) detachLocked(id int) {
 	if left == 0 {
 		delete(r.sources, u.key)
 		close(s.done)
-		s.conn.Close()
+		if s.conn != nil {
+			s.conn.Close()
+		}
+		if s.rd != nil {
+			s.rd.Close()
+		}
 		s.out.Close()
 	}
 }
@@ -280,4 +409,26 @@ func interfaceByIP(ip string) *net.Interface {
 		}
 	}
 	return nil
+}
+
+// Reset closes an input (e.g. a tuner whose settings changed). Its users get
+// it opened again on their next Attach.
+func (r *Relay) Reset(key string) {
+	r.mu.Lock()
+	s := r.sources[key]
+	if s != nil {
+		delete(r.sources, key)
+	}
+	r.mu.Unlock()
+	if s == nil {
+		return
+	}
+	close(s.done)
+	if s.conn != nil {
+		s.conn.Close()
+	}
+	if s.rd != nil {
+		s.rd.Close()
+	}
+	s.out.Close()
 }
