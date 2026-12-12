@@ -3,6 +3,13 @@
 // carried over one to one.
 package model
 
+import (
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+)
+
 // Mode decides how much work a channel needs.
 type Mode string
 
@@ -104,10 +111,98 @@ type Output struct {
 	List    int        `json:"list,omitempty"`    // HLS list size
 }
 
+// Schedule works like XAccel's weekdays / hours / minutes pickers (several
+// values each). Empty weekdays = every day; empty minutes = minute 0; empty
+// hours = schedule off.
 type Schedule struct {
 	Weekdays []int `json:"weekdays"` // 0 = Sunday
-	Hour     int   `json:"hour"`
-	Minute   int   `json:"minute"`
+	Hours    []int `json:"hours"`
+	Minutes  []int `json:"minutes"`
+}
+
+// Matches is true in the minute the schedule names.
+func (s *Schedule) Matches(t time.Time) bool {
+	if s == nil || len(s.Hours) == 0 {
+		return false
+	}
+	in := func(list []int, v int, emptyOK bool) bool {
+		if len(list) == 0 {
+			return emptyOK
+		}
+		for _, x := range list {
+			if x == v {
+				return true
+			}
+		}
+		return false
+	}
+	return in(s.Weekdays, int(t.Weekday()), true) && in(s.Hours, t.Hour(), false) &&
+		(in(s.Minutes, t.Minute(), false) || (len(s.Minutes) == 0 && t.Minute() == 0))
+}
+
+// InSleep is true when t falls in one of the "HH:MM-HH:MM" windows (a window
+// may cross midnight, e.g. 23:00-06:00).
+func InSleep(windows []string, t time.Time) bool {
+	now := t.Hour()*60 + t.Minute()
+	for _, w := range windows {
+		a, b, ok := strings.Cut(strings.TrimSpace(w), "-")
+		if !ok {
+			continue
+		}
+		from, err1 := hm(a)
+		to, err2 := hm(b)
+		if err1 != nil || err2 != nil || from == to {
+			continue
+		}
+		if from < to && now >= from && now < to {
+			return true
+		}
+		if from > to && (now >= from || now < to) {
+			return true
+		}
+	}
+	return false
+}
+
+func hm(s string) (int, error) {
+	h, m, ok := strings.Cut(strings.TrimSpace(s), ":")
+	if !ok {
+		return 0, fmt.Errorf("use HH:MM")
+	}
+	hh, err := strconv.Atoi(h)
+	if err != nil || hh < 0 || hh > 23 {
+		return 0, fmt.Errorf("bad hour")
+	}
+	mm, err := strconv.Atoi(m)
+	if err != nil || mm < 0 || mm > 59 {
+		return 0, fmt.Errorf("bad minute")
+	}
+	return hh*60 + mm, nil
+}
+
+// CheckSleep validates sleep windows typed in the panel.
+func CheckSleep(windows []string) error {
+	for _, w := range windows {
+		a, b, ok := strings.Cut(strings.TrimSpace(w), "-")
+		if !ok {
+			return fmt.Errorf("sleep window %q: use HH:MM-HH:MM", w)
+		}
+		if _, err := hm(a); err != nil {
+			return fmt.Errorf("sleep window %q: %v", w, err)
+		}
+		if _, err := hm(b); err != nil {
+			return fmt.Errorf("sleep window %q: %v", w, err)
+		}
+	}
+	return nil
+}
+
+// InputOptions are the per-channel settings behind the gear button of the source.
+type InputOptions struct {
+	UserAgent  string `json:"user_agent,omitempty"`
+	Headers    string `json:"headers,omitempty"` // one "Key: value" per line
+	Proxy      string `json:"proxy,omitempty"`   // http://host:port
+	TimeoutSec int    `json:"timeout_sec,omitempty"`
 }
 
 type Limits struct {
@@ -118,44 +213,46 @@ type Limits struct {
 }
 
 type Stream struct {
-	ID            int          `json:"id"`
-	Name          string       `json:"name"`
-	Category      string       `json:"category"`
-	Bouquets      []string     `json:"bouquets"`
-	Sources       []string     `json:"sources"`      // URL #1, #2 ... (failover order)
-	InputNIC      string       `json:"input_nic"`    // read-from card IP for UDP multicast
-	Program       int          `json:"program"`      // MPTS program number, 0 = whole input
-	FormatFlags   []string     `json:"format_flags"` // genpts, igndts, discardcorrupt, nobuffer
-	RateEmulation bool         `json:"rate_emulation"`
-	OnDemand      bool         `json:"on_demand"`
-	DirectSource  bool         `json:"direct_source"`
-	Timeshift     int          `json:"timeshift"` // seconds
-	Restart       *Schedule    `json:"restart_schedule,omitempty"`
-	Stop          *Schedule    `json:"stop_schedule,omitempty"`
-	ProfileID     int          `json:"profile_id"`
-	Custom        *Profile     `json:"custom,omitempty"`       // own settings instead of a saved profile
-	Mode          Mode         `json:"mode,omitempty"`         // overrides the profile's mode
-	Overlay       *Overlay     `json:"overlay,omitempty"`      // channel logo, overrides the profile's
-	OverlayText   *OverlayText `json:"overlay_text,omitempty"` // channel text, overrides the profile's (text "" = none)`
-	GPU           GPUChoice    `json:"gpu"`
-	Decoder       string       `json:"decoder,omitempty"` // auto (GPU, falls back to CPU), gpu, cpu
-	VideoMap      string       `json:"video_map"`         // v:best, v:0, v:1
-	AudioMap      string       `json:"audio_map"`         // a, a:0, a:1
-	SubtitleMap   string       `json:"subtitle_map"`      // s:0?
-	ServiceID     int          `json:"service_id"`
-	ServiceType   string       `json:"service_type"` // digital_tv, digital_radio, hevc_digital_hdtv ...
-	ServiceName   string       `json:"service_name"`
-	Provider      string       `json:"service_provider"`
-	PMTStartPID   int          `json:"pmt_start_pid"`
-	StartPID      int          `json:"start_pid"`
-	ColorRange    string       `json:"color_range"`
-	ColorSpace    string       `json:"color_space"`
-	ColorPrim     string       `json:"color_primaries"`
-	ColorTRC      string       `json:"color_trc"`
-	Limits        Limits       `json:"limits"`
-	EPGChannelID  string       `json:"epg_channel_id"`
-	Logo          string       `json:"logo"`
-	OfflineVideo  string       `json:"offline_video"`
-	Outputs       []Output     `json:"outputs"`
-	Enabled       bool         `json:"enabled"`
+	ID            int           `json:"id"`
+	Name          string        `json:"name"`
+	Category      string        `json:"category"`
+	Bouquets      []string      `json:"bouquets"`
+	Sources       []string      `json:"sources"`      // URL #1, #2 ... (failover order)
+	InputNIC      string        `json:"input_nic"`    // read-from card IP for UDP multicast
+	Program       int           `json:"program"`      // MPTS program number, 0 = whole input
+	FormatFlags   []string      `json:"format_flags"` // genpts, igndts, discardcorrupt, nobuffer
+	RateEmulation bool          `json:"rate_emulation"`
+	OnDemand      bool          `json:"on_demand"`
+	DirectSource  bool          `json:"direct_source"`
+	Timeshift     int           `json:"timeshift"` // seconds
+	Restart       *Schedule     `json:"restart_schedule,omitempty"`
+	Sleep         []string      `json:"sleep_schedule,omitempty"` // "HH:MM-HH:MM" windows when the channel is stopped
+	InputOpts     *InputOptions `json:"input_options,omitempty"`
+	Stop          *Schedule     `json:"stop_schedule,omitempty"`
+	ProfileID     int           `json:"profile_id"`
+	Custom        *Profile      `json:"custom,omitempty"`       // own settings instead of a saved profile
+	Mode          Mode          `json:"mode,omitempty"`         // overrides the profile's mode
+	Overlay       *Overlay      `json:"overlay,omitempty"`      // channel logo, overrides the profile's
+	OverlayText   *OverlayText  `json:"overlay_text,omitempty"` // channel text, overrides the profile's (text "" = none)`
+	GPU           GPUChoice     `json:"gpu"`
+	Decoder       string        `json:"decoder,omitempty"` // auto (GPU, falls back to CPU), gpu, cpu
+	VideoMap      string        `json:"video_map"`         // v:best, v:0, v:1
+	AudioMap      string        `json:"audio_map"`         // a, a:0, a:1
+	SubtitleMap   string        `json:"subtitle_map"`      // s:0?
+	ServiceID     int           `json:"service_id"`
+	ServiceType   string        `json:"service_type"` // digital_tv, digital_radio, hevc_digital_hdtv ...
+	ServiceName   string        `json:"service_name"`
+	Provider      string        `json:"service_provider"`
+	PMTStartPID   int           `json:"pmt_start_pid"`
+	StartPID      int           `json:"start_pid"`
+	ColorRange    string        `json:"color_range"`
+	ColorSpace    string        `json:"color_space"`
+	ColorPrim     string        `json:"color_primaries"`
+	ColorTRC      string        `json:"color_trc"`
+	Limits        Limits        `json:"limits"`
+	EPGChannelID  string        `json:"epg_channel_id"`
+	Logo          string        `json:"logo"`
+	OfflineVideo  string        `json:"offline_video"`
+	Outputs       []Output      `json:"outputs"`
+	Enabled       bool          `json:"enabled"`
 }

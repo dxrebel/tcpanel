@@ -85,6 +85,16 @@ func (s *Server) streamRoutes(mux *http.ServeMux) {
 			http.NotFound(w, r)
 			return
 		}
+		if strings.HasSuffix(r.URL.Path, ".m3u8") || strings.HasSuffix(r.URL.Path, ".mpd") {
+			parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/stream/"), "/")
+			if id, err := strconv.Atoi(parts[0]); err == nil {
+				if src, ok := s.Mgr.IsDirect(id); ok && len(parts) == 2 && parts[1] == "index.m3u8" {
+					http.Redirect(w, r, src, http.StatusFound)
+					return
+				}
+				s.Mgr.Touch(id) // on-demand channels start with the first viewer
+			}
+		}
 		if ext := filepath.Ext(r.URL.Path); ext == ".m3u8" || ext == ".mpd" || ext == ".jpg" || strings.HasSuffix(r.URL.Path, "/Manifest") {
 			w.Header().Set("Cache-Control", "no-cache")
 		}
@@ -230,6 +240,11 @@ func (s *Server) httpTS(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if src, ok := s.Mgr.IsDirect(id); ok {
+		http.Redirect(w, r, src, http.StatusFound)
+		return
+	}
+	s.Mgr.Touch(id)
 	s.Hub.Serve(w, r, ffcmd.HTTPTSPort(s.Mgr.Env, id, v))
 }
 

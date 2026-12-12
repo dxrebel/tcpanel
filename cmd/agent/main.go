@@ -312,6 +312,13 @@ func run(args []string) error {
 	if err := ls.apply(store.Get()); err != nil {
 		return err
 	}
+	mgr.ViewerCount = func(id int) int {
+		n := 0
+		for v := 0; v < 16; v++ {
+			n += hub.Clients(ffcmd.HTTPTSPort(env, id, v))
+		}
+		return n
+	}
 	mgr.StartAll()
 
 	sig := make(chan os.Signal, 1)

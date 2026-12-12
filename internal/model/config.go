@@ -17,10 +17,25 @@ type AudioPreset struct {
 	Channels int    `json:"channels"` // 0 = keep source
 }
 
+// Category groups channels (Live, Sports, Movies ...), like XAccel's CATEGORY.
+type Category struct {
+	ID   int    `json:"id"`
+	Name string `json:"name"`
+	Type string `json:"type"` // live, movie, series, radio
+}
+
+// Bouquet is a named list of channels, like XAccel's BOUQUET.
+type Bouquet struct {
+	ID   int    `json:"id"`
+	Name string `json:"name"`
+}
+
 type Config struct {
 	Profiles     []Profile     `json:"profiles"`
 	Streams      []Stream      `json:"streams"`
 	AudioPresets []AudioPreset `json:"audio_presets"`
+	Categories   []Category    `json:"categories"`
+	Bouquets     []Bouquet     `json:"bouquets"`
 }
 
 func Load(path string) (*Config, error) {

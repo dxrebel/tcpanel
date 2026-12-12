@@ -30,6 +30,8 @@ const (
 	Running  State = "running"
 	Backoff  State = "restarting"
 	Failed   State = "error"
+	Direct   State = "direct" // no FFmpeg: viewers are sent to the source
+	Sleeping State = "sleeping"
 )
 
 type Status struct {
@@ -74,6 +76,10 @@ type Manager struct {
 	evMu    sync.Mutex
 	events  []Event
 	warned  map[int]bool // streams already warned about skipped overlay text
+	// on-demand and schedules
+	ViewerCount func(id int) int // set by the API: current HTTP-TS viewers
+	lastView    map[int]time.Time
+	sleeping    map[int]bool
 }
 
 type Event struct {
@@ -116,6 +122,7 @@ type channel struct {
 func New(ffmpeg string, env ffcmd.Env, cfg *model.Config, cfgPath string) *Manager {
 	m := &Manager{FFmpeg: ffmpeg, Env: env, cfg: cfg, cfgPath: cfgPath, chans: map[int]*channel{}}
 	go m.sampleLoop()
+	go m.scheduleLoop()
 	return m
 }
 
@@ -193,7 +200,7 @@ func (m *Manager) UpdateConfig(f func(*model.Config) error) error {
 		return err
 	}
 	m.cfg = next
-	var restart, stop []int
+	var restart, stop, startAgain []int
 	var live []string
 	for id, c := range m.chans {
 		ns := next.Stream(id)
@@ -201,8 +208,16 @@ func (m *Manager) UpdateConfig(f func(*model.Config) error) error {
 			stop = append(stop, id)
 			continue
 		}
+		if c.getStream().DirectSource != ns.DirectSource { // switch between direct and FFmpeg
+			stop = append(stop, id)
+			startAgain = append(startAgain, id)
+			continue
+		}
 		oldEff, _ := old.Effective(c.getStream())
 		newEff, _ := next.Effective(*ns)
+		if procKey(c.getStream()).Name == "" && c.getStream().Name != ns.Name {
+			c.setStream(*ns) // new name shows at once; restart below only if needed
+		}
 		if onlyTextChanged(c.getStream(), *ns, oldEff, newEff) {
 			// drawtext re-reads the file: change the text live, no restart
 			path := filepath.Join(m.Env.WorkDir, "stream", strconv.Itoa(id), "overlay.txt")
@@ -213,7 +228,7 @@ func (m *Manager) UpdateConfig(f func(*model.Config) error) error {
 				continue
 			}
 		}
-		if !sameJSON(c.getStream(), *ns) || !sameJSON(oldEff, newEff) {
+		if !sameJSON(procKey(c.getStream()), procKey(*ns)) || !sameJSON(oldEff, newEff) {
 			c.setStream(*ns)
 			c.mu.Lock()
 			c.cpuDecode = false // try the GPU decoder again after an edit
@@ -224,6 +239,9 @@ func (m *Manager) UpdateConfig(f func(*model.Config) error) error {
 	m.mu.Unlock()
 	for _, id := range stop {
 		m.Stop(id)
+	}
+	for _, id := range startAgain {
+		_ = m.Start(id)
 	}
 	for _, n := range live {
 		m.Event(false, "%s: text on video changed live", n)
@@ -298,6 +316,14 @@ func onlyTextChanged(os1, ns model.Stream, oe, ne model.Profile) bool {
 	return sameJSON(a, b) && sameJSON(ap, bp)
 }
 
+// procKey keeps only the settings that change the FFmpeg process; names,
+// categories, bouquets, EPG and schedules can change without a restart.
+func procKey(s model.Stream) model.Stream {
+	s.Name, s.Category, s.Bouquets, s.EPGChannelID, s.Logo = "", "", nil, "", ""
+	s.Restart, s.Stop, s.Sleep, s.OnDemand, s.Enabled = nil, nil, nil, false, false
+	return s
+}
+
 func sameJSON(a, b any) bool {
 	x, _ := json.Marshal(a)
 	y, _ := json.Marshal(b)
@@ -335,8 +361,9 @@ func (m *Manager) PreviewPlan(s model.Stream) (*ffcmd.Plan, error) {
 
 // StartAll starts every enabled, not on-demand stream.
 func (m *Manager) StartAll() {
+	now := time.Now()
 	for _, s := range m.Config().Streams {
-		if s.Enabled && !s.OnDemand {
+		if s.Enabled && !s.OnDemand && !model.InSleep(s.Sleep, now) {
 			if err := m.Start(s.ID); err != nil {
 				log.Printf("stream %d: %v", s.ID, err)
 			}
@@ -388,6 +415,11 @@ func (m *Manager) Start(id int) error {
 	c := &channel{stream: s, cancel: cancel, restart: make(chan struct{}, 1)}
 	c.st = Status{ID: s.ID, Name: s.Name, State: Starting, GPU: -1}
 	m.chans[id] = c
+	if s.DirectSource { // nothing to run: the API redirects viewers to the source
+		c.st.State, c.st.Since = Direct, time.Now()
+		m.Event(false, "%s: direct source (viewers go straight to the source)", s.Name)
+		return nil
+	}
 	go m.loop(ctx, c)
 	m.Event(false, "%s: started", s.Name)
 	return nil
@@ -430,7 +462,11 @@ func (m *Manager) Statuses() []Status {
 			res = append(res, c.st)
 			c.mu.Unlock()
 		} else {
-			res = append(res, Status{ID: s.ID, Name: s.Name, State: Stopped, GPU: -1})
+			st := Status{ID: s.ID, Name: s.Name, State: Stopped, GPU: -1}
+			if m.sleeping[s.ID] {
+				st.State = Sleeping
+			}
+			res = append(res, st)
 		}
 	}
 	return res
@@ -743,6 +779,99 @@ func parseProgress(r io.Reader, c *channel, lim model.Limits, reason chan<- stri
 				}
 			} else {
 				slowSince = time.Time{}
+			}
+		}
+	}
+}
+
+// Touch is called when a viewer asks for a channel: it starts an on-demand
+// channel and remembers the time for the idle stop.
+func (m *Manager) Touch(id int) {
+	m.mu.Lock()
+	if m.lastView == nil {
+		m.lastView = map[int]time.Time{}
+	}
+	m.lastView[id] = time.Now()
+	_, running := m.chans[id]
+	sleeping := m.sleeping[id]
+	m.mu.Unlock()
+	s, ok := m.find(id)
+	if !ok || running || sleeping || !s.Enabled || !s.OnDemand {
+		return
+	}
+	if err := m.Start(id); err == nil {
+		m.Event(false, "%s: started on demand (a viewer connected)", s.Name)
+	}
+}
+
+// IsDirect says whether viewers of this channel should be redirected to its source.
+func (m *Manager) IsDirect(id int) (string, bool) {
+	s, ok := m.find(id)
+	if !ok || !s.DirectSource || len(s.Sources) == 0 {
+		return "", false
+	}
+	return s.Sources[0], true
+}
+
+// scheduleLoop runs restart/stop schedules, sleep windows and the on-demand idle stop.
+func (m *Manager) scheduleLoop() {
+	lastMinute := -1
+	for {
+		time.Sleep(15 * time.Second)
+		now := time.Now()
+		newMinute := now.Hour()*60+now.Minute() != lastMinute
+		lastMinute = now.Hour()*60 + now.Minute()
+		for _, s := range m.Config().Streams {
+			m.mu.Lock()
+			_, running := m.chans[s.ID]
+			if m.sleeping == nil {
+				m.sleeping = map[int]bool{}
+			}
+			wasSleeping := m.sleeping[s.ID]
+			last := m.lastView[s.ID]
+			m.mu.Unlock()
+
+			// sleep windows
+			if model.InSleep(s.Sleep, now) {
+				if !wasSleeping {
+					m.mu.Lock()
+					m.sleeping[s.ID] = true
+					m.mu.Unlock()
+					if running {
+						m.Stop(s.ID)
+						m.Event(false, "%s: sleep schedule, stopped", s.Name)
+					}
+				}
+				continue
+			}
+			if wasSleeping {
+				m.mu.Lock()
+				delete(m.sleeping, s.ID)
+				m.mu.Unlock()
+				if s.Enabled && !s.OnDemand {
+					_ = m.Start(s.ID)
+					m.Event(false, "%s: sleep schedule over, started", s.Name)
+				}
+				continue
+			}
+			// restart / stop schedules (once per minute)
+			if newMinute && s.Stop.Matches(now) && running {
+				m.Stop(s.ID)
+				m.Event(false, "%s: stop schedule", s.Name)
+				continue
+			}
+			if newMinute && s.Restart.Matches(now) && s.Enabled {
+				if running {
+					_ = m.Restart(s.ID)
+				} else if !s.OnDemand {
+					_ = m.Start(s.ID)
+				}
+				m.Event(false, "%s: restart schedule", s.Name)
+			}
+			// on-demand: stop after 60 s without viewers
+			if s.OnDemand && running && m.ViewerCount != nil && m.ViewerCount(s.ID) == 0 && time.Since(last) > 60*time.Second {
+				m.Stop(s.ID)
+				m.Event(false, "%s: no viewers for 60 s, stopped (on demand)", s.Name)
 			}
 		}
 	}

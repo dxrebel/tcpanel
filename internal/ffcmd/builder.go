@@ -112,7 +112,7 @@ func Build(s model.Stream, p model.Profile, gpu int, sourceIdx int, env Env) (*P
 	}
 	base := filepath.Join(env.WorkDir, "stream", strconv.Itoa(s.ID))
 	plan := &Plan{Files: map[string]string{}, GPU: gpu, Dirs: []string{base,
-		filepath.Join(base, "dash"), filepath.Join(base, "fmp4"), filepath.Join(base, "mss"),
+		filepath.Join(base, "dash"), filepath.Join(base, "fmp4"), filepath.Join(base, "mss"), filepath.Join(base, "timeshift"),
 		filepath.Join(env.WorkDir, "rec", strconv.Itoa(s.ID))}}
 	a := []string{"-hide_banner", "-nostdin", "-y", "-loglevel", "info",
 		"-nostats", "-progress", "pipe:1", "-stats_period", "5"}
@@ -133,7 +133,7 @@ func Build(s model.Stream, p model.Profile, gpu int, sourceIdx int, env Env) (*P
 				"-hwaccel_output_format", "cuda", "-extra_hw_frames", "4")
 		}
 	}
-	src, inOpts := inputURL(s.Sources[sourceIdx], s.InputNIC)
+	src, inOpts := inputURL(s.Sources[sourceIdx], s.InputNIC, s.InputOpts)
 	a = append(a, inOpts...)
 	a = append(a, "-i", src)
 	logoIn := -1
@@ -303,7 +303,7 @@ func specFor(program int, m string) string {
 	return "0:" + m
 }
 
-func inputURL(src, nic string) (string, []string) {
+func inputURL(src, nic string, io *model.InputOptions) (string, []string) {
 	var opts []string
 	low := strings.ToLower(src)
 	switch {
@@ -319,8 +319,29 @@ func inputURL(src, nic string) (string, []string) {
 		src += sep + q
 		opts = append(opts, "-analyzeduration", "3000000", "-probesize", "5000000")
 	case strings.HasPrefix(low, "http://"), strings.HasPrefix(low, "https://"):
+		timeout := 10
+		if io != nil && io.TimeoutSec > 0 {
+			timeout = io.TimeoutSec
+		}
 		opts = append(opts, "-reconnect", "1", "-reconnect_streamed", "1",
-			"-reconnect_on_network_error", "1", "-reconnect_delay_max", "5", "-rw_timeout", "10000000")
+			"-reconnect_on_network_error", "1", "-reconnect_delay_max", "5", "-rw_timeout", strconv.Itoa(timeout*1000000))
+		if io != nil {
+			if io.UserAgent != "" {
+				opts = append(opts, "-user_agent", io.UserAgent)
+			}
+			if h := strings.TrimSpace(io.Headers); h != "" {
+				var lines []string
+				for _, l := range strings.Split(h, "\n") {
+					if l = strings.TrimSpace(l); l != "" {
+						lines = append(lines, l)
+					}
+				}
+				opts = append(opts, "-headers", strings.Join(lines, "\r\n")+"\r\n")
+			}
+			if io.Proxy != "" {
+				opts = append(opts, "-http_proxy", io.Proxy)
+			}
+		}
 	case strings.HasPrefix(low, "rtsp://"), strings.HasPrefix(low, "rtsps://"):
 		opts = append(opts, "-rtsp_transport", "tcp", "-timeout", "10000000")
 	case strings.HasPrefix(low, "decklink:"):
@@ -721,6 +742,11 @@ func teeSlaves(s model.Stream, nv int, subs bool, audioCodec string, env Env) ([
 			return nil, fmt.Errorf("unknown output type %q", o.Type)
 		}
 	}
+	if s.Timeshift > 0 { // rolling HLS window viewers can seek back in
+		list := (s.Timeshift+1)/2 + 1
+		out = append(out, fmt.Sprintf("[f=hls:onfail=ignore:hls_time=2:hls_list_size=%d:hls_flags=delete_segments+independent_segments+program_date_time+temp_file:select=\\'v:0,a:0\\']%s/timeshift/index.m3u8",
+			list, base))
+	}
 	return out, nil
 }
 
@@ -747,6 +773,28 @@ func validate(s model.Stream, p model.Profile) error {
 		if v != "" && !mapSpec.MatchString(v) {
 			return fmt.Errorf("%s %q: use forms like v:0, a, a:1, s:0?", name, v)
 		}
+	}
+	if io := s.InputOpts; io != nil {
+		if strings.ContainsAny(io.UserAgent+io.Proxy, "\r\n\x00") || strings.ContainsAny(io.Headers, "\r\x00") {
+			return errors.New("input options must not contain control characters")
+		}
+		if io.Proxy != "" && !strings.HasPrefix(io.Proxy, "http://") && !strings.HasPrefix(io.Proxy, "https://") {
+			return errors.New("proxy must start with http:// or https://")
+		}
+		for _, l := range strings.Split(io.Headers, "\n") {
+			if l = strings.TrimSpace(l); l != "" && !strings.Contains(l, ":") {
+				return fmt.Errorf("header %q: use Key: value", l)
+			}
+		}
+		if io.TimeoutSec < 0 || io.TimeoutSec > 300 {
+			return errors.New("timeout must be 0-300 seconds")
+		}
+	}
+	if s.Timeshift < 0 || s.Timeshift > 6*3600 {
+		return errors.New("timeshift must be 0 to 21600 seconds (6 hours)")
+	}
+	if err := model.CheckSleep(s.Sleep); err != nil {
+		return err
 	}
 	if !serviceTypes[s.ServiceType] {
 		return fmt.Errorf("unknown service type %q", s.ServiceType)

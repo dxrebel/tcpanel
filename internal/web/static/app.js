@@ -74,6 +74,71 @@ window.addEventListener("hashchange", route);
 
 async function loadCfg() { CFG = await api("/api/config"); return CFG; }
 
+// ------------------------------------------------------------------ menu (XAccel style groups)
+const ICON = {
+  system: "M3 11l9-7 9 7v9a1 1 0 0 1-1 1h-5v-6h-6v6H4a1 1 0 0 1-1-1z",
+  server: "M4 4h16v6H4zM4 14h16v6H4zM7 7h.01M7 17h.01",
+  stream: "M4 6h16M4 12h16M4 18h10",
+  profile: "M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM3 12h2M19 12h2M12 3v2M12 19v2",
+  dvb: "M4 20a16 16 0 0 1 16-16M4 13a9 9 0 0 1 9-9M5 19h.01",
+  cam: "M12 3a7 7 0 0 0-7 7c0 5 7 11 7 11s7-6 7-11a7 7 0 0 0-7-7zM12 10h.01",
+  vod: "M3 5h18v14H3zM7 5v14M17 5v14M3 12h18",
+  proxy: "M12 3v6M5 21v-6h14v6M12 9l-7 6M12 9l7 6",
+  category: "M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z",
+  nginx: "M5 7h14M5 12h14M5 17h9",
+  file: "M6 3h8l4 4v14H6zM14 3v4h4",
+  user: "M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 21a8 8 0 0 1 16 0",
+  bouquet: "M5 6h14M5 12h14M5 18h14M3 6h.01M3 12h.01M3 18h.01",
+  package: "M3 8l9-5 9 5v8l-9 5-9-5zM3 8l9 5 9-5M12 13v8",
+  account: "M12 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM6 21v-2a6 6 0 0 1 12 0v2M17 8l2 2 3-3",
+  tools: "M14 7l3-3 3 3-3 3M3 21l9-9M12 12l2-2",
+  settings: "M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6zM4 12h2M18 12h2M12 4v2M12 18v2M6.3 6.3l1.4 1.4M16.3 16.3l1.4 1.4M6.3 17.7l1.4-1.4M16.3 7.7l1.4-1.4",
+};
+const MENU = [
+  ["system", "SYSTEM", [["dashboard", "Dashboard"], ["logs", "Logs and events"], ["updates", "Updates, diagnostics"]]],
+  ["server", "SERVER", [["network", "Network cards"], ["settings", "Ports and API token"]]],
+  ["stream", "STREAM", [["streams", "Streams"], ["stream/new", "Add stream"], ["split", "Split input (MPTS)"]]],
+  ["profile", "PROFILE", [["profiles", "Profiles, logos, audio"]]],
+  ["dvb", "DVB", [["planned/dvb", "DVB tuners"]]],
+  ["cam", "CAM", [["planned/cam", "CAM / descrambling"]]],
+  ["vod", "VOD", [["planned/vod", "Movies and series"]]],
+  ["proxy", "PROXY", [["planned/proxy", "Proxy and edge servers"]]],
+  ["category", "CATEGORY", [["categories", "Categories"]]],
+  ["nginx", "NGINX", [["planned/nginx", "Web server and SSL"]]],
+  ["file", "FILE", [["planned/file", "Files and recordings"]]],
+  ["user", "USER", [["planned/user", "Subscribers"]]],
+  ["bouquet", "BOUQUET", [["bouquets", "Bouquets"]]],
+  ["package", "PACKAGE", [["planned/package", "Packages"]]],
+  ["account", "ACCOUNT", [["settings", "Login and password"]]],
+  ["tools", "TOOLS", [["split", "Scan an input"], ["updates", "Diagnostics report"]]],
+  ["settings", "SETTINGS", [["settings", "Panel settings"]]],
+];
+const PLANNED = {
+  dvb: ["DVB tuners", "Read channels straight from DVB-S/S2/T/C tuner cards in the server (frequency, symbol rate, polarisation), scan transponders and send each channel to the transcoder."],
+  cam: ["CAM / descrambling", "Connect a CI module or a softcam (CCcam/newcamd/oscam) to descramble paid satellite channels before transcoding. Only for channels you have the rights to."],
+  vod: ["Movies and series", "Upload or watch-folder for movie and series files, metadata from TMDB, transcode to HLS once, and give them to subscribers."],
+  proxy: ["Proxy and edge servers", "Separate stream servers (load balancers) that pull channels from this transcoder and serve viewers, so the main panel and the origin are never exposed. Server IPs can be changed."],
+  nginx: ["Web server and SSL", "Nginx in front of the panel and the stream outputs: HTTPS certificates (Let's Encrypt), domains, rate limits and caching for HLS."],
+  file: ["Files and recordings", "Browse recordings (record-to-file outputs) and timeshift, download, delete, and catch-up for subscribers."],
+  user: ["Subscribers", "Lines/users with username and password, expiry, max connections, allowed IPs/countries, and their M3U and Xtream-codes logins."],
+  package: ["Packages", "Packages of bouquets with price and duration that resellers or the shop can sell to subscribers."],
+};
+let navOpen = null;
+function renderNav(route) {
+  const cur = route || "dashboard";
+  const active = MENU.find(([, , items]) => items.some(([r]) => r === cur || (cur.startsWith("stream/") && r === "streams" && cur !== "stream/new")));
+  if (navOpen === null) navOpen = new Set(active ? [active[0]] : ["system"]);
+  if (active) navOpen.add(active[0]);
+  const icon = (k) => { const ns = "http://www.w3.org/2000/svg"; const svg = document.createElementNS(ns, "svg"); svg.setAttribute("viewBox", "0 0 24 24"); svg.setAttribute("class", "ico");
+    const p = document.createElementNS(ns, "path"); p.setAttribute("d", ICON[k] || ICON.stream); svg.append(p); return svg; };
+  $("nav").replaceChildren(...MENU.map(([k, label, items]) => {
+    const open = navOpen.has(k), planned = items.every(([r]) => r.startsWith("planned/"));
+    return h("div", {class: "grp" + (open ? " open" : "") + (active && active[0] === k ? " act" : "")},
+      h("button", {type: "button", class: "grph", onclick: () => { open ? navOpen.delete(k) : navOpen.add(k); renderNav(cur); }}, icon(k), h("span", {}, label), planned ? h("em", {}, "soon") : null, h("b", {}, open ? "▾" : "▸")),
+      open ? h("div", {class: "grpi"}, items.map(([r, l]) => h("a", {href: "#/" + r, class: r === cur ? "on" : ""}, l))) : null);
+  }));
+}
+
 function route() {
   clearInterval(timer);
   document.querySelector(".side").classList.remove("open");
@@ -82,10 +147,11 @@ function route() {
   const parts = path.split("/");
   const params = new URLSearchParams(query || "");
   const r = parts[0] || "dashboard";
-  document.querySelectorAll("#nav a").forEach((a) => a.classList.toggle("on", a.dataset.r === r && !(r === "stream" && parts[1] !== "new")));
+  renderNav(path || "dashboard");
   const v = $("view"); v.replaceChildren(h("div", {class: "empty"}, "Loading..."));
   const pages = {dashboard: () => pageDashboard(false), streams: () => pageDashboard(true), stream: () => pageEditor(parts[1]),
-    profiles: pageProfiles, profile: () => pageProfileEditor(parts[1]), split: () => pageSplit(params), network: pageNetwork, logs: () => pageLogs(params), settings: pageSettings, updates: pageUpdates};
+    profiles: pageProfiles, profile: () => pageProfileEditor(parts[1]), split: () => pageSplit(params), network: pageNetwork, logs: () => pageLogs(params), settings: pageSettings, updates: pageUpdates,
+    categories: pageCategories, bouquets: pageBouquets, planned: () => pagePlanned(parts[1])};
   (pages[r] || pages.dashboard)().catch((e) => v.replaceChildren(h("div", {class: "errbox"}, e.message)));
 }
 
@@ -374,32 +440,73 @@ async function pageEditor(idStr) {
     if (!ed.custom) { const p = CFG.profiles.find((x) => x.id === ed.profile_id); ed.custom = JSON.parse(JSON.stringify(p || newStream().custom)); ed.custom.name = "custom"; }
     ed.custom.mode = ed.mode === "transcode_logo" ? "transcode" : ed.mode;
   }
+  let showOpts = false;
+  // XAccel-style "Stream" block: id, name, category, bouquets, sources, flags, schedules, switches
+  function streamSection() {
+    const yesNo = (v, set) => select([["0", "No"], ["1", "Yes"]], v ? "1" : "0", (x) => { set(x === "1"); draw(); schedulePreview(); });
+    const row = (label, help, ...input) => h("div", {class: "xrow"}, h("div", {class: "xlabel"}, h("span", {class: "xtag"}, label), help ? h("div", {class: "small mute"}, help) : null), h("div", {class: "xin"}, ...input));
+    const io = ed.input_options || {};
+    const setIO = (f) => { f(io); ed.input_options = io; schedulePreview(); };
+    const cats = CFG.categories || [], bqs = CFG.bouquets || [];
+    const flags = [["genpts", "+genpts"], ["igndts", "+igndts"], ["discardcorrupt", "+discardcorrupt"], ["nobuffer", "+nobuffer"]];
+    return h("section", {class: "card sect"}, h("h2", {}, isNew ? "New stream" : `Stream ${ed.id} settings`),
+      row("Stream ID", null, h("input", {value: isNew ? "(given on save)" : ed.id, readonly: true})),
+      row("Stream Name", null, txt(ed.name, (x) => { ed.name = x; }, {placeholder: "ten1 hd"})),
+      row("Category", cats.length ? null : "No categories yet: add them under CATEGORY in the menu.",
+        select([["", "(none)"], ...cats.map((c) => [c.name, `${c.name} · ${c.type}`])], ed.category || "", (x) => { ed.category = x; })),
+      row("Bouquets", bqs.length ? null : "No bouquets yet: add them under BOUQUET in the menu.",
+        bqs.length ? chips(bqs.map((b) => [b.name, b.name]), (k) => (ed.bouquets || []).includes(k), (k) => {
+          ed.bouquets = (ed.bouquets || []).includes(k) ? ed.bouquets.filter((x) => x !== k) : [...(ed.bouquets || []), k]; draw();
+        }) : h("span", {class: "mute small"}, "-")),
+      row("Source Stream", "URL #1 is the main input. If it fails 3 times quickly the next URL is used.",
+        ...ed.sources.map((u, i) => h("div", {class: "urlrow"},
+          h("span", {class: "urlno"}, `URL #${i + 1}`),
+          txt(u, (x) => { ed.sources[i] = x; schedulePreview(); }, {placeholder: i === 0 ? "udp://239.10.1.5:5000 or http://.../index.m3u8" : "backup URL", class: "mono"}),
+          h("button", {type: "button", class: "btn small", title: "Probe: list the channels and streams inside", onclick: () => scanDialog(i)}, "Probe"),
+          h("button", {type: "button", class: "btn small" + (showOpts ? " on" : ""), title: "Input settings (user agent, headers, proxy, timeout)", onclick: () => { showOpts = !showOpts; draw(); }}, "⚙"),
+          i > 0 ? h("button", {type: "button", class: "btn small danger", title: "Remove", onclick: () => { ed.sources.splice(i, 1); draw(); schedulePreview(); }}, "✕") : null)),
+        h("div", {class: "row", style: "gap:10px;align-items:center"}, h("button", {type: "button", class: "chip", onclick: () => { ed.sources.push(""); draw(); }}, "+ Add URL"), h("span", {class: "small mute"}, "Detected:"), kindPill),
+        showOpts ? h("div", {class: "optbox"},
+          h("div", {class: "grid2"}, field("User-Agent", txt(io.user_agent, (x) => setIO((o) => o.user_agent = x), {placeholder: "e.g. VLC/3.0.20"})),
+            field("HTTP proxy", txt(io.proxy, (x) => setIO((o) => o.proxy = x), {placeholder: "http://proxy:3128"}))),
+          h("div", {class: "grid2"}, field("Extra headers (one per line)", h("textarea", {rows: 3, oninput: (e) => setIO((o) => o.headers = e.target.value), placeholder: "Referer: http://example.com/"}, io.headers || "")),
+            field("Timeout (seconds)", num(io.timeout_sec || 0, (x) => setIO((o) => o.timeout_sec = x), {min: 0, max: 300}), "0 = 10 seconds")),
+          h("div", {class: "small mute"}, "Used for HTTP, HTTPS and HLS sources.")) : null),
+      row("Read from card", "For multicast: the network card the receiver sends to.", select(cardOpts("Any card"), ed.input_nic, (x) => { ed.input_nic = x; schedulePreview(); })),
+      row("Program (MPTS)", "0 = whole input. Probe shows the list.", h("div", {class: "row", style: "gap:10px;align-items:center;flex-wrap:nowrap"},
+        num(ed.program, (x) => { ed.program = x; schedulePreview(); }, {min: 0, style: "max-width:160px"}),
+        h("a", {href: "#", onclick: (e) => { e.preventDefault(); location.hash = `#/split?url=${encodeURIComponent(ed.sources[0] || "")}&nic=${encodeURIComponent(ed.input_nic || "")}`; }}, "Many channels in one stream? Split them"))),
+      row("Format Flags", null, h("div", {class: "checks"}, flags.map(([f, l]) => h("label", {}, h("input", {type: "checkbox", checked: (ed.format_flags || []).includes(f), onchange: (e) => {
+        ed.format_flags = (ed.format_flags || []).filter((x) => x !== f); if (e.target.checked) ed.format_flags.push(f); schedulePreview(); }}), l)))),
+      row("Sleep Schedule", "Times the channel is stopped, e.g. 02:00-06:00. Several: comma between.",
+        txt((ed.sleep_schedule || []).join(", "), (x) => { ed.sleep_schedule = x.split(",").map((y) => y.trim()).filter(Boolean); schedulePreview(); }, {placeholder: "02:00-06:00"})),
+      row("Timeshift", "Keeps the last N seconds as HLS so viewers can go back (0 = off).",
+        h("div", {class: "unit"}, num(ed.timeshift || 0, (x) => { ed.timeshift = x; schedulePreview(); }, {min: 0, max: 21600, step: 60}), h("span", {}, "Seconds"))),
+      row("Restart Schedule", "Restarts (or starts) the channel at these times.", schedPicker(ed, "restart_schedule")),
+      row("Stop Schedule", "Stops the channel at these times.", schedPicker(ed, "stop_schedule")),
+      row("Direct Source", "Yes = no FFmpeg; viewers are sent straight to URL #1.", yesNo(ed.direct_source, (v) => ed.direct_source = v)),
+      row("Stream On Demand", "Yes = starts when the first viewer connects, stops after 60 s without viewers.", yesNo(ed.on_demand, (v) => ed.on_demand = v)),
+      row("Rate Emulation", "Yes only for files (reads at real-time speed).", yesNo(ed.rate_emulation, (v) => ed.rate_emulation = v)),
+      row("Enabled", "Starts with the server.", yesNo(ed.enabled, (v) => ed.enabled = v)));
+  }
+  // schedPicker: XAccel-style weekdays / hours / minutes (several each)
+  function schedPicker(obj, key) {
+    const sc = obj[key] || {weekdays: [], hours: [], minutes: []};
+    const tog = (list, v) => (list.includes(v) ? list.filter((x) => x !== v) : [...list, v].sort((a, b) => a - b));
+    const upd = (f) => { f(sc); obj[key] = sc.hours.length ? sc : null; draw(); };
+    const days = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+    const mini = (vals, list, label, on) => h("div", {class: "minichips"}, vals.map((v) => h("button", {type: "button", class: "mc" + (list.includes(v) ? " on" : ""), onclick: () => on(v)}, label(v))));
+    const summary = sc.hours.length ? `${sc.weekdays.length ? sc.weekdays.map((d) => days[d]).join(",") : "every day"} at ${sc.hours.flatMap((hh) => (sc.minutes.length ? sc.minutes : [0]).map((mm) => `${String(hh).padStart(2, "0")}:${String(mm).padStart(2, "0")}`)).join(", ")}` : "off";
+    return h("details", {class: "sched"}, h("summary", {}, summary),
+      h("div", {class: "small mute"}, "weekdays (none = every day)"), mini([0, 1, 2, 3, 4, 5, 6], sc.weekdays, (d) => days[d], (v) => upd((o) => o.weekdays = tog(o.weekdays, v))),
+      h("div", {class: "small mute"}, "hours"), mini([...Array(24).keys()], sc.hours, (v) => String(v).padStart(2, "0"), (v) => upd((o) => o.hours = tog(o.hours, v))),
+      h("div", {class: "small mute"}, "minutes (none = :00)"), mini([...Array(12).keys()].map((x) => x * 5), sc.minutes, (v) => ":" + String(v).padStart(2, "0"), (v) => upd((o) => o.minutes = tog(o.minutes, v))),
+      sc.hours.length ? h("button", {type: "button", class: "btn small danger", onclick: () => { obj[key] = null; draw(); }}, "Clear") : null);
+  }
   function draw() {
     const c = ed.custom; const usingProfile = !c;
     const sections = [];
-    sections.push(h("section", {class: "card sect"}, h("h2", {}, "Channel"),
-      h("div", {class: "grid2"}, field("Channel name", txt(ed.name, (x) => { ed.name = x; }, {placeholder: "Sports 1 HD"})),
-        field("Category", h("input", {value: ed.category || "", list: "cats", oninput: (e) => { ed.category = e.target.value; }})),
-        h("datalist", {id: "cats"}, [...new Set(CFG.streams.map((s) => s.category).filter(Boolean))].map((x) => h("option", {value: x})))),
-      h("div", {class: "checks"}, h("label", {}, h("input", {type: "checkbox", checked: ed.enabled, onchange: (e) => { ed.enabled = e.target.checked; }}), "Enabled (starts with the server)"),
-        h("label", {}, h("input", {type: "checkbox", checked: ed.on_demand, onchange: (e) => { ed.on_demand = e.target.checked; }}), "Only start by hand"))));
-    // input
-    const scanBtn = h("button", {type: "button", class: "btn", onclick: () => scanDialog()}, "Scan input");
-    sections.push(h("section", {class: "card sect"}, h("h2", {}, "Input"),
-      ed.sources.map((u, i) => h("div", {class: "inrow"},
-        field(i === 0 ? "Input #1 (main). Paste anything, the panel finds out the type." : `Input #${i + 1} (backup, used if the ones above stop)`,
-          txt(u, (x) => { ed.sources[i] = x; schedulePreview(); }, {placeholder: i === 0 ? "udp://239.10.1.5:5000 or http://.../index.m3u8" : "http://backup/stream.ts", class: "mono"})),
-        i === 0 ? h("label", {}, "Detected type", h("div", {style: "padding-top:10px"}, kindPill)) :
-          h("button", {type: "button", class: "btn small danger", style: "align-self:end;justify-self:start;margin-bottom:5px", onclick: () => { ed.sources.splice(i, 1); draw(); schedulePreview(); }}, "Remove"))),
-      h("div", {class: "grid2"},
-        h("div", {}, h("button", {type: "button", class: "chip", onclick: () => { ed.sources.push(""); draw(); }}, "+ Add backup input"),
-          h("div", {class: "small mute", style: "margin-top:6px"}, "After 3 quick failures the channel moves to the next input, and back to #1 at the end of the list.")),
-        field("Read from card (for multicast)", select(cardOpts("Any card"), ed.input_nic, (x) => { ed.input_nic = x; schedulePreview(); }))),
-      h("div", {class: "grid2"}, field("Channel inside the input (MPTS program number)", num(ed.program, (x) => { ed.program = x; schedulePreview(); }, {min: 0}), "0 = whole input. Use Scan to see the list."),
-        h("label", {}, "Check what is inside", h("div", {class: "row", style: "align-items:center;gap:12px"}, scanBtn,
-          h("a", {href: "#", onclick: (e) => { e.preventDefault(); location.hash = `#/split?url=${encodeURIComponent(ed.sources[0] || "")}&nic=${encodeURIComponent(ed.input_nic || "")}`; }}, "Many channels in one stream? Split them")))),
-      h("div", {}, h("div", {class: "small mute", style: "margin-bottom:8px"}, "Inputs the panel can take"),
-        h("div", {class: "chips"}, ["UDP", "UDP multicast", "RTP", "TCP", "HTTP and HTTPS", "HLS (M3U8)", "DASH (MPD)", "RTMP and RTMPS", "SRT", "RTSP", "RIST", "File on server", "Capture card (SDI, HDMI)"].map((x) => h("span", {class: "chip ro"}, x))))));
+    sections.push(streamSection());
     // modes
     const modeCard = (k, title, desc, note) => h("button", {type: "button", class: "mode" + (ed.mode === k ? " on" : ""), onclick: () => {
       ed.mode = k;
@@ -523,11 +630,13 @@ async function pageEditor(idStr) {
       toast(start ? "Saved and started" : "Saved"); location.hash = "#/streams";
     } catch (e) { if (!ed.sources.length) ed.sources = [""]; toast(e.message, true); }
   }
-  async function scanDialog() {
-    const body = h("div", {class: "sect"}, h("div", {class: "mute"}, `Reading ${ed.sources[0]} for 5 seconds...`));
-    dialog("Scan input", body);
+  async function scanDialog(i = 0) {
+    const url = ed.sources[i];
+    if (!url) return toast("Enter the URL first", true);
+    const body = h("div", {class: "sect"}, h("div", {class: "mute"}, `Reading ${url} for 5 seconds...`));
+    dialog(`Probe URL #${i + 1}`, body);
     try {
-      const r = await post("/api/scan", {url: ed.sources[0], nic: ed.input_nic, seconds: 5});
+      const r = await post("/api/scan", {url, nic: ed.input_nic, seconds: 5});
       body.replaceChildren(h("div", {class: "tablewrap"}, h("table", {class: "t"}, h("thead", {}, h("tr", {}, ["Program", "Name", "Video", "Audio", "Bitrate", "Lost", ""].map((x) => h("th", {}, x)))),
         h("tbody", {}, r.programs.map((p) => h("tr", {}, h("td", {class: "mono"}, p.program), h("td", {}, p.name), h("td", {}, p.video), h("td", {}, p.audio), h("td", {}, p.kbps ? (p.kbps / 1000).toFixed(1) + " Mbps" : "-"),
           h("td", {}, h("span", {class: "pill " + (p.lost ? "warn" : "live")}, p.lost ? p.lost + " lost" : "0")),
@@ -576,9 +685,7 @@ function advanced(ed, c, changed, redraw, forStream = false) {
       h("h3", {}, "Input"),
       h("div", {class: "grid2"}, field("Decoder", select([["auto", "Auto: GPU, switch to CPU if this input fails (recommended)"], ["gpu", "GPU only (NVDEC)"], ["cpu", "CPU decode, GPU encode"]], ed.decoder || "auto", ch((x) => ed.decoder = x)),
         "Some IPTV/FTA inputs break GPU decoding (\"Impossible to convert between the formats\"). CPU decode then uploads each frame once; scaling and encoding stay on the GPU.")),
-      h("div", {class: "checks"}, flags.map((f) => h("label", {}, h("input", {type: "checkbox", checked: (ed.format_flags || []).includes(f), onchange: (e) => {
-        ed.format_flags = (ed.format_flags || []).filter((x) => x !== f); if (e.target.checked) ed.format_flags.push(f); changed(); }}), "+" + f)),
-        h("label", {}, h("input", {type: "checkbox", checked: ed.rate_emulation, onchange: (e) => { ed.rate_emulation = e.target.checked; changed(); }}), "Rate emulation (-re, for files)")),
+
       h("div", {class: "grid4"}, field("Video map", txt(ed.video_map, ch((x) => ed.video_map = x), {placeholder: "v:0"})), field("Subtitle map", txt(ed.subtitle_map, ch((x) => ed.subtitle_map = x), {placeholder: "s:0?"}))),
       h("h3", {}, "MPEG-TS service"),
       h("div", {class: "grid4"},
@@ -842,6 +949,55 @@ async function pageSettings() {
           else msg.textContent = "Saved.";
         } catch (e) { msg.className = "small err"; msg.textContent = e.message; }
       }}, "Save"))));
+}
+
+// ------------------------------------------------------------------ categories, bouquets, planned
+async function pageCategories() {
+  await loadCfg();
+  const v = $("view"); const nw = {name: "", type: "live"};
+  const count = (n) => CFG.streams.filter((s) => s.category === n).length;
+  v.replaceChildren(h("div", {class: "head"}, h("div", {}, h("h1", {}, "Categories"), h("div", {class: "mute small"}, "Group channels (Sports, News, Movies ...). Pick the category in each stream's settings."))),
+    h("section", {class: "card"}, h("div", {class: "tablewrap"}, h("table", {class: "t"}, h("thead", {}, h("tr", {}, ["Name", "Type", "Channels", ""].map((x) => h("th", {}, x)))),
+      h("tbody", {}, (CFG.categories || []).map((c) => { const e = {...c};
+        return h("tr", {}, h("td", {}, txt(e.name, (x) => e.name = x)), h("td", {}, select([["live", "Live"], ["movie", "Movie"], ["series", "Series"], ["radio", "Radio"]], e.type, (x) => e.type = x)),
+          h("td", {}, count(c.name)),
+          h("td", {}, h("div", {class: "row", style: "gap:6px;flex-wrap:nowrap"},
+            h("button", {class: "btn small", onclick: async () => { try { await post("/api/categories", e); toast("Saved"); route(); } catch (er) { toast(er.message, true); } }}, "Save"),
+            h("button", {class: "btn small danger", onclick: async () => { if (!confirm(`Delete category ${c.name}? Its channels keep running, without a category.`)) return; try { await post("/api/categories/" + c.id, {}, "DELETE"); route(); } catch (er) { toast(er.message, true); } }}, "Delete"))));
+      }),
+        h("tr", {}, h("td", {}, txt("", (x) => nw.name = x, {placeholder: "New category, e.g. Sports"})), h("td", {}, select([["live", "Live"], ["movie", "Movie"], ["series", "Series"], ["radio", "Radio"]], "live", (x) => nw.type = x)), h("td", {}, ""),
+          h("td", {}, h("button", {class: "btn small primary", onclick: async () => { try { await post("/api/categories", nw); toast("Category added"); route(); } catch (er) { toast(er.message, true); } }}, "Add"))))))));
+}
+
+async function pageBouquets() {
+  await loadCfg();
+  const v = $("view"); let editing = null; const nw = {name: ""};
+  const members = (n) => CFG.streams.filter((s) => (s.bouquets || []).includes(n));
+  function draw() {
+    v.replaceChildren(h("div", {class: "head"}, h("div", {}, h("h1", {}, "Bouquets"), h("div", {class: "mute small"}, "Named lists of channels. Later, packages for subscribers are made from bouquets."))),
+      h("section", {class: "card"}, h("div", {class: "tablewrap"}, h("table", {class: "t"}, h("thead", {}, h("tr", {}, ["Bouquet", "Channels", ""].map((x) => h("th", {}, x)))),
+        h("tbody", {}, (CFG.bouquets || []).map((b) => h("tr", {}, h("td", {style: "color:#fff;font-weight:500"}, b.name), h("td", {}, members(b.name).map((s) => s.name).join(", ") || h("span", {class: "mute"}, "none")),
+          h("td", {}, h("div", {class: "row", style: "gap:6px;flex-wrap:nowrap"},
+            h("button", {class: "btn small", onclick: () => { editing = {id: b.id, name: b.name, streams: members(b.name).map((s) => s.id)}; draw(); }}, "Edit"),
+            h("button", {class: "btn small danger", onclick: async () => { if (!confirm(`Delete bouquet ${b.name}?`)) return; try { await post("/api/bouquets/" + b.id, {}, "DELETE"); await loadCfg(); draw(); } catch (er) { toast(er.message, true); } }}, "Delete"))))),
+          h("tr", {}, h("td", {}, txt("", (x) => nw.name = x, {placeholder: "New bouquet, e.g. Pakistan"})), h("td", {}, ""),
+            h("td", {}, h("button", {class: "btn small primary", onclick: () => { editing = {id: 0, name: nw.name, streams: []}; draw(); }}, "Add"))))))),
+      editing ? h("section", {class: "card sect"}, h("h2", {}, editing.id ? `Edit ${editing.name}` : "New bouquet"),
+        field("Name", txt(editing.name, (x) => editing.name = x)),
+        h("div", {class: "small mute"}, "Channels in this bouquet"),
+        h("div", {class: "checks"}, CFG.streams.map((s) => h("label", {}, h("input", {type: "checkbox", checked: editing.streams.includes(s.id), onchange: (e) => {
+          editing.streams = e.target.checked ? [...editing.streams, s.id] : editing.streams.filter((x) => x !== s.id); }}), s.name))),
+        h("div", {class: "actions"}, h("button", {class: "btn", onclick: () => { editing = null; draw(); }}, "Cancel"),
+          h("button", {class: "btn primary", onclick: async () => { try { await post("/api/bouquets", editing); toast("Bouquet saved"); editing = null; await loadCfg(); draw(); } catch (er) { toast(er.message, true); } }}, "Save bouquet"))) : null);
+  }
+  draw();
+}
+
+async function pagePlanned(key) {
+  const [title, text] = PLANNED[key] || ["Coming later", ""];
+  $("view").replaceChildren(h("div", {class: "head"}, h("div", {}, h("h1", {}, title), h("div", {class: "mute small"}, "Part of the full IPTV panel (phase 2)."))),
+    h("section", {class: "card sect"}, h("span", {class: "pill warn", style: "align-self:flex-start"}, "Not built yet"), h("p", {style: "margin:0;color:var(--soft)"}, text),
+      h("p", {class: "small mute", style: "margin:0"}, "Phase 1 is the GPU transcoder. This section is in the menu so the layout is final; it gets its real page when it is built.")));
 }
 
 // ------------------------------------------------------------------ updates + diagnostics

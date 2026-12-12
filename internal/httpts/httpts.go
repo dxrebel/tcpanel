@@ -43,6 +43,19 @@ func (h *Hub) rateLoop() {
 	}
 }
 
+// Clients is the number of viewers watching this port right now.
+func (h *Hub) Clients(port int) int {
+	h.mu.Lock()
+	f, ok := h.feeds[port]
+	h.mu.Unlock()
+	if !ok {
+		return 0
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.clients)
+}
+
 // Kbps is the measured MPEG-TS bitrate FFmpeg sends to this port (0 if none).
 func (h *Hub) Kbps(port int) float64 {
 	h.mu.Lock()

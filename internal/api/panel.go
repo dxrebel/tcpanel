@@ -42,6 +42,10 @@ func (s *Server) panelRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/profiles", s.auth(s.saveProfile))
 	mux.HandleFunc("PUT /api/profiles/{id}", s.auth(s.saveProfile))
 	mux.HandleFunc("DELETE /api/profiles/{id}", s.auth(s.deleteProfile))
+	mux.HandleFunc("POST /api/categories", s.auth(s.saveCategory))
+	mux.HandleFunc("DELETE /api/categories/{id}", s.auth(s.deleteCategory))
+	mux.HandleFunc("POST /api/bouquets", s.auth(s.saveBouquet))
+	mux.HandleFunc("DELETE /api/bouquets/{id}", s.auth(s.deleteBouquet))
 	mux.HandleFunc("POST /api/audio-presets", s.auth(s.saveAudioPreset))
 	mux.HandleFunc("DELETE /api/audio-presets/{id}", s.auth(s.deleteAudioPreset))
 	mux.HandleFunc("POST /api/preview", s.auth(s.preview))
@@ -204,6 +208,7 @@ func (s *Server) getConfig(w http.ResponseWriter, r *http.Request) {
 	st := network.LoadSettings(s.Panel.NetPath)
 	writeJSON(w, map[string]any{
 		"profiles": cfg.Profiles, "streams": cfg.Streams, "audio_presets": cfg.AudioPresets,
+		"categories": cfg.Categories, "bouquets": cfg.Bouquets,
 		"logos": s.logos(cfg), "gpus": ffcmd.QueryGPUs(), "cards": s.Panel.Net.Cards(st),
 		"tie_to_card": st.TieStreamToCard, "ffmpeg": ffcmd.Probe(s.Mgr.FFmpeg),
 	})
@@ -786,4 +791,180 @@ func (s *Server) saveNetwork(w http.ResponseWriter, r *http.Request) {
 	}
 	s.Mgr.Event(false, "network protection settings changed")
 	writeJSON(w, map[string]any{"ok": true, "rules": network.Rules(st)})
+}
+
+// ---------------------------------------------------------------- categories, bouquets
+
+// saveCategory adds or renames a category; renaming updates every channel in it.
+func (s *Server) saveCategory(w http.ResponseWriter, r *http.Request) {
+	var q model.Category
+	if !readJSON(w, r, &q, 4096) {
+		return
+	}
+	q.Name = strings.TrimSpace(q.Name)
+	if q.Name == "" || len(q.Name) > 60 {
+		http.Error(w, "name: 1-60 characters", 400)
+		return
+	}
+	switch q.Type {
+	case "", "live", "movie", "series", "radio":
+	default:
+		http.Error(w, "type must be live, movie, series or radio", 400)
+		return
+	}
+	if q.Type == "" {
+		q.Type = "live"
+	}
+	err := s.Mgr.UpdateConfig(func(c *model.Config) error {
+		for _, x := range c.Categories {
+			if strings.EqualFold(x.Name, q.Name) && x.ID != q.ID {
+				return errors.New("a category with this name exists")
+			}
+		}
+		if q.ID == 0 {
+			for _, x := range c.Categories {
+				if x.ID >= q.ID {
+					q.ID = x.ID + 1
+				}
+			}
+			if q.ID == 0 {
+				q.ID = 1
+			}
+			c.Categories = append(c.Categories, q)
+			return nil
+		}
+		for i := range c.Categories {
+			if c.Categories[i].ID == q.ID {
+				old := c.Categories[i].Name
+				c.Categories[i] = q
+				for k := range c.Streams {
+					if c.Streams[k].Category == old {
+						c.Streams[k].Category = q.Name
+					}
+				}
+				return nil
+			}
+		}
+		return errors.New("category not found")
+	})
+	if err != nil {
+		http.Error(w, err.Error(), 400)
+		return
+	}
+	writeJSON(w, q)
+}
+
+func (s *Server) deleteCategory(w http.ResponseWriter, r *http.Request) {
+	id, _ := idOf(r)
+	err := s.Mgr.UpdateConfig(func(c *model.Config) error {
+		for i, x := range c.Categories {
+			if x.ID == id {
+				for k := range c.Streams {
+					if c.Streams[k].Category == x.Name {
+						c.Streams[k].Category = ""
+					}
+				}
+				c.Categories = append(c.Categories[:i], c.Categories[i+1:]...)
+				return nil
+			}
+		}
+		return errors.New("category not found")
+	})
+	if err != nil {
+		http.Error(w, err.Error(), 400)
+		return
+	}
+	writeJSON(w, map[string]bool{"ok": true})
+}
+
+// saveBouquet adds or renames a bouquet; Streams (ids) sets which channels are in it.
+func (s *Server) saveBouquet(w http.ResponseWriter, r *http.Request) {
+	var q struct {
+		model.Bouquet
+		Streams []int `json:"streams"`
+	}
+	if !readJSON(w, r, &q, 1<<16) {
+		return
+	}
+	q.Name = strings.TrimSpace(q.Name)
+	if q.Name == "" || len(q.Name) > 60 {
+		http.Error(w, "name: 1-60 characters", 400)
+		return
+	}
+	in := map[int]bool{}
+	for _, id := range q.Streams {
+		in[id] = true
+	}
+	err := s.Mgr.UpdateConfig(func(c *model.Config) error {
+		oldName := ""
+		if q.ID == 0 {
+			for _, x := range c.Bouquets {
+				if strings.EqualFold(x.Name, q.Name) {
+					return errors.New("a bouquet with this name exists")
+				}
+				if x.ID >= q.ID {
+					q.ID = x.ID + 1
+				}
+			}
+			if q.ID == 0 {
+				q.ID = 1
+			}
+			c.Bouquets = append(c.Bouquets, q.Bouquet)
+		} else {
+			found := false
+			for i := range c.Bouquets {
+				if c.Bouquets[i].ID == q.ID {
+					oldName, c.Bouquets[i].Name, found = c.Bouquets[i].Name, q.Name, true
+				}
+			}
+			if !found {
+				return errors.New("bouquet not found")
+			}
+		}
+		for k := range c.Streams {
+			var keep []string
+			for _, b := range c.Streams[k].Bouquets {
+				if b != oldName && b != q.Name {
+					keep = append(keep, b)
+				}
+			}
+			if in[c.Streams[k].ID] {
+				keep = append(keep, q.Name)
+			}
+			c.Streams[k].Bouquets = keep
+		}
+		return nil
+	})
+	if err != nil {
+		http.Error(w, err.Error(), 400)
+		return
+	}
+	writeJSON(w, q.Bouquet)
+}
+
+func (s *Server) deleteBouquet(w http.ResponseWriter, r *http.Request) {
+	id, _ := idOf(r)
+	err := s.Mgr.UpdateConfig(func(c *model.Config) error {
+		for i, x := range c.Bouquets {
+			if x.ID == id {
+				for k := range c.Streams {
+					var keep []string
+					for _, b := range c.Streams[k].Bouquets {
+						if b != x.Name {
+							keep = append(keep, b)
+						}
+					}
+					c.Streams[k].Bouquets = keep
+				}
+				c.Bouquets = append(c.Bouquets[:i], c.Bouquets[i+1:]...)
+				return nil
+			}
+		}
+		return errors.New("bouquet not found")
+	})
+	if err != nil {
+		http.Error(w, err.Error(), 400)
+		return
+	}
+	writeJSON(w, map[string]bool{"ok": true})
 }
