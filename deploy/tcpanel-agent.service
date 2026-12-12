@@ -12,6 +12,8 @@ ExecStart=/usr/local/bin/tcpanel-agent run -config /var/lib/tcpanel/config.json 
 ExecReload=/bin/kill -HUP $MAINPID
 Restart=always
 RestartSec=2
+# a process stuck inside a tuner driver cannot be killed; do not wait minutes for it
+TimeoutStopSec=20
 LimitNOFILE=1048576
 # lets the panel use a port below 1024 if you choose one
 AmbientCapabilities=CAP_NET_BIND_SERVICE
