@@ -1,1 +1,1 @@
-Split: choose output (UDP, HTTP-TS, HLS) for all channels and per channel; tick boxes; channel names read from the stream (SDT) and editable.
+Fix: channels split from one UDP input kept restarting (they stole packets from each other). Now one reader per input shares the packets with all channels. UDP input bitrate is shown.
