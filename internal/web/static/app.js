@@ -1166,7 +1166,7 @@ async function pageDVB(sub) {
   if (sub) return dvbEditor(sub);
   const v = $("view");
   const grid = h("div", {class: "dvbgrid"}), devs = h("section", {class: "card"});
-  v.replaceChildren(h("div", {class: "head"}, h("div", {}, h("h1", {}, "DVB tuners"), h("div", {class: "mute small"}, "Tune a transponder on a free tuner card, scan it and add its channels. Cards another program (Astra) uses are only watched, never touched.")),
+  v.replaceChildren(h("div", {class: "head"}, h("div", {}, h("h1", {}, "DVB tuners"), h("div", {class: "mute small"}, "Tune a free tuner, scan it and add its channels. The signal of every card is watched in a separate process (Astra's cards too), so a tuner can never freeze the panel.")),
     h("a", {class: "btn primary", href: "#/dvb/new"}, "+ Add adapter")), grid, devs);
   async function refresh() {
     let d; try { d = await api("/api/dvb"); } catch (e) { grid.replaceChildren(h("div", {class: "errbox"}, e.message)); return; }
@@ -1188,14 +1188,18 @@ async function pageDVB(sub) {
           h("a", {class: "btn small", href: `#/dvb/${a.id}`}, "Edit")));
     }) : [h("section", {class: "card"}, h("div", {class: "mute"}, "No adapters yet. Pick a free tuner below and add one."))]));
     const used = new Map(ads.map((a) => [a.adapter, a]));
+    const stPill = {free: ["Free", "live"], busy: ["Used by Astra", "warn"], panel: ["Panel", "live"], unknown: ["?", "mute"]};
     devs.replaceChildren(h("h2", {}, `Tuner cards in this server (${(d.devices || []).length})`),
-      h("div", {class: "small mute", style: "margin:-6px 0 12px"}, "The panel does not open tuners to check them (some TBS drivers hang when a busy card is touched). Add only tuners that Astra does not use."),
-      h("div", {class: "tablewrap"}, h("table", {class: "t"}, h("thead", {}, h("tr", {}, ["Tuner", "Card", "In the panel", ""].map((x) => h("th", {}, x)))),
+      d.probe_stalled ? h("div", {class: "errbox", style: "margin:6px 0"}, "A tuner driver stopped answering, so signal watching is paused until the panel restarts. The panel and channels keep running. This usually means a TBS tuner is stuck — a reboot clears it.")
+        : d.probe_ran === false ? h("div", {class: "mute small", style: "margin:-6px 0 12px"}, "Reading the tuners...") : h("div", {class: "small mute", style: "margin:-6px 0 12px"}, "\"Used by Astra\" = another program holds that tuner; pick a Free one. Signal is read without disturbing Astra."),
+      h("div", {class: "tablewrap"}, h("table", {class: "t"}, h("thead", {}, h("tr", {}, ["Tuner", "Card", "State", "Signal", ""].map((x) => h("th", {}, x)))),
         h("tbody", {}, (d.devices || []).map((x) => {
           const a = used.get(x.adapter);
+          const sp = a ? ["Panel: " + a.name, "live"] : (stPill[x.state] || stPill.unknown);
           return h("tr", {}, h("td", {class: "mono"}, x.adapter), h("td", {class: "small"}, `${x.name}${x.card ? " · PCI " + x.card : ""}`),
-            h("td", {}, a ? h("span", {class: "pill live"}, a.name) : h("span", {class: "mute small"}, "-")),
-            h("td", {}, !a ? h("a", {class: "btn small", href: `#/dvb/new?adapter=${x.adapter}`}, "Add") : null));
+            h("td", {}, h("span", {class: "pill " + sp[1]}, sp[0])),
+            h("td", {class: "small mono"}, x.stats_ok ? `S ${x.stats.signal}% · Q ${x.stats.quality}%${x.stats.lock ? " · lock" : ""}` : "-"),
+            h("td", {}, !a && x.state !== "busy" ? h("a", {class: "btn small", href: `#/dvb/new?adapter=${x.adapter}`}, "Add") : null));
         })))));
   }
   await refresh(); timer = setInterval(refresh, 3000);

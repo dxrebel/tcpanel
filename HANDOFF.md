@@ -174,3 +174,8 @@ Look: dark theme, green accent (#4ade80), Inter + Space Grotesk fonts, large tou
 ## v22 — faster restart/update
 - Shutdown closed channels one by one then slept a fixed 2 s → every update/restart paused that long even with no stuck process. Now: close listeners first (frees ports at once), stop all channels in parallel, wait at most 3 s. Combined with the TimeoutStopSec=20 drop-in, a normal update is a ~2-3 s channel blip.
 - Long outages earlier were the stuck TBS driver processes (dvb_device_open); cleared only by the reboot the user did.
+
+## v23 — safe live tuner monitoring (Astra-aware)
+- dvb-probe subcommand: opens each adapter O_RDONLY for signal/lock; only if NOT locked does it try O_RDWR to tell free vs busy (never opens Astra's locked tuners read-write, so Astra is undisturbed). Runs as a short-lived CHILD (Setpgid/Pdeathsig, 8 s limit). dvb.ProbeAll abandons a hung child.
+- api dvbProbe monitor: polls every 10 s in the child; after ONE hang it sets probe_stalled and STOPS (never piles up stuck children). /api/dvb devices now carry state (free|busy|panel|unknown) + signal; UI shows "Free / Used by Astra / Panel", signal S/Q, and a banner if the driver stalled.
+- Device table "Add" hidden for busy tuners. Signal of Astra's cards shown read-only.

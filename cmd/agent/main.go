@@ -71,6 +71,8 @@ func main() {
 		fmt.Println(version)
 	case "dvb-tune": // child process that owns one tuner (see internal/dvb/helper.go)
 		err = dvb.RunHelper(args)
+	case "dvb-probe": // short-lived child: read every tuner's signal/busy, print JSON
+		err = dvb.RunProbe(args)
 	case "remote":
 		err = remote.Run()
 	case "remote-setup":

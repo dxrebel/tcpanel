@@ -4,8 +4,10 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"tcpanel/internal/dvb"
@@ -13,7 +15,53 @@ import (
 	"tcpanel/internal/supervisor"
 )
 
+// dvbProbe polls tuner signal/busy in a CHILD process, so a driver hang can
+// never stop the panel. After one hang it stops until the panel restarts.
+type dvbProbe struct {
+	mu      sync.Mutex
+	self    string
+	res     map[int]dvb.Probe
+	at      time.Time
+	stalled bool
+	ran     bool
+}
+
+var probe = &dvbProbe{}
+
+func (p *dvbProbe) snapshot() (map[int]dvb.Probe, bool, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.res, p.stalled, p.ran
+}
+
+func (p *dvbProbe) loop() {
+	self, err := os.Executable()
+	if err != nil {
+		return
+	}
+	p.self = self
+	for {
+		res, ok := dvb.ProbeAll(p.self, 8*time.Second)
+		p.mu.Lock()
+		p.ran = true
+		if ok {
+			p.res, p.at, p.stalled = res, time.Now(), false
+		} else {
+			p.stalled = true // a tuner driver did not answer; stop touching tuners
+		}
+		stop := p.stalled
+		p.mu.Unlock()
+		if stop {
+			return // never pile up stuck probe children
+		}
+		time.Sleep(10 * time.Second)
+	}
+}
+
 func (s *Server) dvbRoutes(mux *http.ServeMux) {
+	if _, err := os.Stat("/dev/dvb"); err == nil {
+		go probe.loop()
+	}
 	mux.HandleFunc("GET /api/dvb", s.auth(s.dvbList))
 	mux.HandleFunc("POST /api/dvb/adapters", s.auth(s.dvbSave))
 	mux.HandleFunc("PUT /api/dvb/adapters/{id}", s.auth(s.dvbSave))
@@ -72,7 +120,30 @@ func (s *Server) dvbList(w http.ResponseWriter, r *http.Request) {
 		}
 		list = append(list, v)
 	}
-	writeJSON(w, map[string]any{"devices": devs, "adapters": list})
+	pr, stalled, ran := probe.snapshot()
+	panel := s.panelAdapters(cfg)
+	type devView struct {
+		dvb.Device
+		State   string    `json:"state"` // free | busy | panel | unknown
+		Stats   dvb.Stats `json:"stats"`
+		StatsOK bool      `json:"stats_ok"`
+	}
+	var dv []devView
+	for _, d := range devs {
+		x := devView{Device: d, State: "unknown"}
+		if panel[d.Adapter] {
+			x.State = "panel"
+		} else if p, ok := pr[d.Adapter]; ok {
+			if p.Busy {
+				x.State = "busy"
+			} else if p.Free {
+				x.State = "free"
+			}
+			x.Stats, x.StatsOK = p.Stats, p.StatsOK
+		}
+		dv = append(dv, x)
+	}
+	writeJSON(w, map[string]any{"devices": dv, "adapters": list, "probe_stalled": stalled, "probe_ran": ran})
 }
 
 func checkAdapter(a *model.Adapter) error {
