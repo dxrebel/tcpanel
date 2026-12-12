@@ -84,15 +84,29 @@ var (
 	reIn = regexp.MustCompile(`Stream #0:(\d+)\[0x([0-9a-fA-F]+)\]`)
 )
 
+func firstLine(s string) string {
+	if i := strings.IndexByte(s, '\n'); i >= 0 {
+		return strings.TrimSpace(s[:i])
+	}
+	return s
+}
+
 // Run probes the input, then reads it for `seconds` to count lost packets
 // and measure bitrate per stream.
 func Run(ctx context.Context, ffprobe, ffmpeg, url string, seconds int) (*Result, error) {
 	pctx, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(pctx, ffprobe, "-v", "error", "-analyzeduration", "5000000",
-		"-probesize", "20000000", "-print_format", "json", "-show_programs", "-show_streams", "-i", url).Output()
+	cmd := exec.CommandContext(pctx, ffprobe, "-v", "error", "-analyzeduration", "5000000",
+		"-probesize", "20000000", "-print_format", "json", "-show_programs", "-show_streams", "-i", url)
+	var eb strings.Builder
+	cmd.Stderr = &eb
+	out, err := cmd.Output()
 	if err != nil {
-		return nil, fmt.Errorf("could not read the input (ffprobe): %v", err)
+		detail := strings.TrimSpace(eb.String())
+		if detail == "" {
+			detail = err.Error()
+		}
+		return nil, fmt.Errorf("ffprobe: %s", firstLine(detail))
 	}
 	var pr probe
 	if err := json.Unmarshal(out, &pr); err != nil {

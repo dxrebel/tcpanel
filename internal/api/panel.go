@@ -720,11 +720,18 @@ func (s *Server) scanInput(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(low, "dvb://") {
 			if aid, e := strconv.Atoi(strings.TrimPrefix(low, "dvb://")); e == nil {
 				if st, ok := s.Mgr.DVBStatus(aid); ok && st.Error != "" {
+					s.Mgr.Event(true, "DVB scan: tuner error: %s", st.Error)
 					http.Error(w, "tuner: "+st.Error, 502)
 					return
 				}
+				if kb, _ := s.Mgr.Relay.KbpsKey(supervisor.DVBKey(aid)); kb > 0 {
+					s.Mgr.Event(true, "DVB scan: locked at %.0f kbps but reading programs failed: %s", kb, msg)
+					http.Error(w, fmt.Sprintf("Locked and data is flowing (%.0f kbps) but no programs could be read. Detail: %s", kb, msg), 502)
+					return
+				}
 			}
-			http.Error(w, "No data from the tuner in 10 seconds (no lock?). Use Test lock on the adapter page.", 502)
+			s.Mgr.Event(true, "DVB scan failed: %s", msg)
+			http.Error(w, "The tuner did not deliver a readable stream. Detail: "+msg, 502)
 			return
 		}
 		if strings.HasPrefix(low, "udp://") || strings.HasPrefix(low, "rtp://") {
