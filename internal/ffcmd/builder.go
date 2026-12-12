@@ -1,0 +1,767 @@
+// Package ffcmd turns a Stream + Profile into an FFmpeg argument list.
+//
+// Rules:
+//   - The result is always []string passed straight to exec, never a shell
+//     string, so no value can inject a command.
+//   - The video is decoded and encoded once. One "tee" output then sends the
+//     same encoded packets to every target (UDP, HLS, DASH, SRT, RTMP ...).
+//   - Free text (overlay text) is written to a file and read by drawtext,
+//     so it never has to be escaped inside the filter graph.
+package ffcmd
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+
+	"tcpanel/internal/model"
+)
+
+// Env describes the machine the agent runs on.
+type Env struct {
+	WorkDir    string // e.g. /var/lib/tcpanel (HLS, DASH, MSS, JPEG land here)
+	FontFile   string // used by overlay text
+	HTTPTSBase int    // first local UDP port for HTTP-TS fan-out (default 30000)
+}
+
+// Plan is what the supervisor needs to start one channel.
+type Plan struct {
+	Args  []string          // arguments after "ffmpeg"
+	Files map[string]string // files to write before start (path -> content)
+	Dirs  []string          // folders to create before start
+	GPU   int               // -1 = CPU
+}
+
+// HTTPTSPort is the loopback port FFmpeg sends variant v of stream id to; the
+// agent reads it and serves /stream/<id>/index.ts (or /<v>/index.ts).
+func HTTPTSPort(env Env, id, variant int) int {
+	base := env.HTTPTSBase
+	if base == 0 {
+		base = 30000
+	}
+	return base + id*16 + variant
+}
+
+var (
+	safeExpr = regexp.MustCompile(`^[A-Za-z0-9_+\-*/(). ]*$`)
+	safeWord = regexp.MustCompile(`^[A-Za-z0-9_.:\-]*$`)
+	mapSpec  = regexp.MustCompile(`^(v|a|s)(:best|:[0-9]+)?\??$`)
+)
+
+var serviceTypes = map[string]bool{"": true, "digital_tv": true, "digital_radio": true,
+	"teletext": true, "advanced_codec_digital_radio": true, "mpeg2_digital_hdtv": true,
+	"advanced_codec_digital_sdtv": true, "advanced_codec_digital_hdtv": true, "hevc_digital_hdtv": true}
+
+// x264 preset names -> NVENC p1 (fastest) .. p7 (best).
+var nvPreset = map[string]string{"ultrafast": "p1", "superfast": "p2", "veryfast": "p2",
+	"faster": "p3", "fast": "p4", "medium": "p5", "slow": "p6", "slower": "p7", "veryslow": "p7"}
+
+// NVENC p1..p7 -> x264 names, for channels that run on the CPU.
+var x264Preset = map[string]string{"p1": "ultrafast", "p2": "superfast", "p3": "veryfast",
+	"p4": "faster", "p5": "fast", "p6": "medium", "p7": "slow"}
+
+func isNVENC(c string) bool { return strings.HasSuffix(c, "_nvenc") }
+
+// Build makes the FFmpeg arguments. sourceIdx picks URL #1, #2 ... (failover).
+func Build(s model.Stream, p model.Profile, gpu int, sourceIdx int, env Env) (*Plan, error) {
+	if err := validate(s, p); err != nil {
+		return nil, err
+	}
+	if sourceIdx < 0 || sourceIdx >= len(s.Sources) {
+		return nil, errors.New("no source URL")
+	}
+	mode := p.Mode
+	if mode == "" {
+		mode = model.ModeCopy
+	}
+	transcode := mode == model.ModeTranscode || mode == model.ModeLogo
+	if !transcode {
+		gpu = -1
+	}
+	nv := 1
+	if transcode {
+		nv = len(p.Video)
+		if nv == 0 {
+			return nil, errors.New("transcode mode needs at least one video encoder")
+		}
+		// no GPU for this channel: use the CPU encoder of the same codec
+		p.Video = append([]model.VideoEncoder(nil), p.Video...)
+		for i, v := range p.Video {
+			if gpu < 0 && v.Codec == "h264_nvenc" {
+				p.Video[i].Codec = "libx264"
+			} else if gpu < 0 && v.Codec == "hevc_nvenc" {
+				p.Video[i].Codec = "libx265"
+			} else if gpu >= 0 && v.Codec == "libx264" {
+				p.Video[i].Codec = "h264_nvenc"
+			} else if gpu >= 0 && v.Codec == "libx265" {
+				p.Video[i].Codec = "hevc_nvenc"
+			}
+		}
+		switch p.Speed {
+		case "low_latency":
+			p.Preset, p.LowLatency = "p2", true
+		case "balanced":
+			p.Preset, p.LowLatency = "p4", true
+		case "quality":
+			p.Preset, p.LowLatency = "p6", false
+		}
+	}
+	base := filepath.Join(env.WorkDir, "stream", strconv.Itoa(s.ID))
+	plan := &Plan{Files: map[string]string{}, GPU: gpu, Dirs: []string{base,
+		filepath.Join(base, "dash"), filepath.Join(base, "fmp4"), filepath.Join(base, "mss"),
+		filepath.Join(env.WorkDir, "rec", strconv.Itoa(s.ID))}}
+	a := []string{"-hide_banner", "-nostdin", "-y", "-loglevel", "info",
+		"-nostats", "-progress", "pipe:1", "-stats_period", "5"}
+
+	// ---------- input ----------
+	if len(s.FormatFlags) > 0 {
+		a = append(a, "-fflags", "+"+strings.Join(s.FormatFlags, "+"))
+	}
+	if s.RateEmulation {
+		a = append(a, "-re")
+	}
+	if gpu >= 0 {
+		a = append(a, "-init_hw_device", fmt.Sprintf("cuda=gpu:%d", gpu),
+			"-hwaccel", "cuda", "-hwaccel_device", "gpu",
+			"-hwaccel_output_format", "cuda", "-extra_hw_frames", "8",
+			"-filter_hw_device", "gpu")
+	}
+	src, inOpts := inputURL(s.Sources[sourceIdx], s.InputNIC)
+	a = append(a, inOpts...)
+	a = append(a, "-i", src)
+	logoIn := -1
+	if transcode && p.Overlay != nil && p.Overlay.Image != "" {
+		if _, err := os.Stat(p.Overlay.Image); err != nil {
+			return nil, fmt.Errorf("logo file %s not found: upload the logo on the Profiles page and pick it again", p.Overlay.Image)
+		}
+		a = append(a, "-i", p.Overlay.Image)
+		logoIn = 1
+	}
+
+	// ---------- stream selection ----------
+	vSel := specFor(s.Program, orDefault(s.VideoMap, "v:0"))
+	aSel := specFor(s.Program, orDefault(s.AudioMap, "a:0"))
+	sSel := ""
+	if p.SubtitleCopy && s.SubtitleMap != "" {
+		sSel = specFor(s.Program, s.SubtitleMap)
+	}
+
+	// JPEG thumbnail needs decoded frames; find it first.
+	var jpeg *model.Output
+	for i := range s.Outputs {
+		if s.Outputs[i].Type == model.OutJPEG {
+			jpeg = &s.Outputs[i]
+		}
+	}
+
+	// ---------- filter graph ----------
+	var graph []string
+	vLabels := make([]string, nv)
+	thumbLabel := ""
+	if transcode {
+		g, labels, thumb := videoGraph(s, p, gpu, vSel, logoIn, jpeg != nil, plan, env)
+		graph = append(graph, g...)
+		vLabels = labels
+		thumbLabel = thumb
+	} else if jpeg != nil {
+		// copy / audio modes: decode on CPU only for the thumbnail
+		graph = append(graph, fmt.Sprintf("[%s]fps=1/%d,scale=480:-2[thumb]", strings.TrimSuffix(vSel, "?"), secs(jpeg.Seconds, 10)))
+		thumbLabel = "[thumb]"
+	}
+	if len(graph) > 0 {
+		a = append(a, "-filter_complex", strings.Join(graph, ";"))
+	}
+
+	// ---------- maps + codecs for the tee output ----------
+	if transcode {
+		for _, l := range vLabels {
+			a = append(a, "-map", l)
+		}
+	} else {
+		a = append(a, "-map", vSel)
+	}
+	a = append(a, "-map", aSel+optional(aSel))
+	if sSel != "" {
+		a = append(a, "-map", sSel+optional(sSel))
+	}
+
+	if transcode {
+		for i, v := range p.Video {
+			a = append(a, videoCodecArgs(i, v, p)...)
+		}
+		if p.FrameRate > 0 {
+			a = append(a, "-r", strconv.Itoa(p.FrameRate))
+		}
+		if p.VideoSync != "" && p.VideoSync != "auto" {
+			a = append(a, "-fps_mode", p.VideoSync)
+		}
+		if p.AspectRatio != "" && p.AspectRatio != "auto" {
+			a = append(a, "-aspect", p.AspectRatio)
+		}
+		for _, kv := range [][2]string{{"-color_range", s.ColorRange}, {"-colorspace", s.ColorSpace},
+			{"-color_primaries", s.ColorPrim}, {"-color_trc", s.ColorTRC}} {
+			if kv[1] != "" {
+				a = append(a, kv[0], kv[1])
+			}
+		}
+	} else {
+		a = append(a, "-c:v", "copy")
+	}
+
+	if mode == model.ModeCopy || len(p.Audio) == 0 {
+		a = append(a, "-c:a", "copy")
+	} else {
+		// with one source track and several encoders, map the track again per encoder
+		for j := 1; j < len(p.Audio); j++ {
+			a = append(a, "-map", aSel+optional(aSel))
+		}
+		for j, ae := range p.Audio {
+			a = append(a, fmt.Sprintf("-c:a:%d", j), ae.Codec)
+			if ae.Codec != "copy" && ae.BitrateKbps > 0 {
+				a = append(a, fmt.Sprintf("-b:a:%d", j), fmt.Sprintf("%dk", ae.BitrateKbps))
+			}
+		}
+		if p.AudioChannels > 0 {
+			a = append(a, "-ac", strconv.Itoa(p.AudioChannels))
+		}
+		if p.AudioSampleRate > 0 {
+			a = append(a, "-ar", strconv.Itoa(p.AudioSampleRate))
+		}
+		if p.AudioVolume > 0 && p.AudioVolume != 1 {
+			a = append(a, "-af", "volume="+strconv.FormatFloat(p.AudioVolume, 'f', 2, 64))
+		}
+	}
+	if sSel != "" {
+		a = append(a, "-c:s", "copy")
+	}
+
+	// service info (goes into every MPEG-TS target)
+	if s.ServiceName != "" {
+		a = append(a, "-metadata", "service_name="+s.ServiceName)
+	}
+	if s.Provider != "" {
+		a = append(a, "-metadata", "service_provider="+s.Provider)
+	}
+	a = append(a, "-max_muxing_queue_size", "2048")
+
+	slaves, err := teeSlaves(s, nv, sSel != "", firstAudio(p, mode), env)
+	if err != nil {
+		return nil, err
+	}
+	if len(slaves) == 0 && jpeg == nil {
+		return nil, errors.New("stream has no outputs")
+	}
+	if len(slaves) > 0 {
+		a = append(a, "-f", "tee", strings.Join(slaves, "|"))
+	}
+
+	// ---------- JPEG thumbnail (own small output) ----------
+	if jpeg != nil && thumbLabel != "" {
+		path := filepath.Join(env.WorkDir, "stream", strconv.Itoa(s.ID), "preview.jpg")
+		a = append(a, "-map", thumbLabel, "-c:v", "mjpeg", "-q:v", "5",
+			"-f", "image2", "-update", "1", path)
+	}
+	plan.Args = a
+	return plan, nil
+}
+
+// ---------------------------------------------------------------- helpers
+
+func orDefault(v, d string) string {
+	if v == "" || v == "v:best" {
+		return d
+	}
+	return v
+}
+
+func optional(spec string) string {
+	if strings.HasSuffix(spec, "?") {
+		return ""
+	}
+	return "?"
+}
+
+func secs(v, d int) int {
+	if v <= 0 {
+		return d
+	}
+	return v
+}
+
+// specFor turns "a:1" into "0:a:1", or "0:p:101:a:1" for one MPTS program.
+func specFor(program int, m string) string {
+	if program > 0 {
+		return fmt.Sprintf("0:p:%d:%s", program, m)
+	}
+	return "0:" + m
+}
+
+func inputURL(src, nic string) (string, []string) {
+	var opts []string
+	low := strings.ToLower(src)
+	switch {
+	case strings.HasPrefix(low, "udp://"), strings.HasPrefix(low, "rtp://"):
+		sep := "?"
+		if strings.Contains(src, "?") {
+			sep = "&"
+		}
+		q := "fifo_size=1000000&overrun_nonfatal=1&buffer_size=8388608&reuse=1"
+		if nic != "" && !strings.Contains(low, "localaddr=") {
+			q += "&localaddr=" + nic
+		}
+		src += sep + q
+		opts = append(opts, "-analyzeduration", "3000000", "-probesize", "5000000")
+	case strings.HasPrefix(low, "http://"), strings.HasPrefix(low, "https://"):
+		opts = append(opts, "-reconnect", "1", "-reconnect_streamed", "1",
+			"-reconnect_on_network_error", "1", "-reconnect_delay_max", "5", "-rw_timeout", "10000000")
+	case strings.HasPrefix(low, "rtsp://"), strings.HasPrefix(low, "rtsps://"):
+		opts = append(opts, "-rtsp_transport", "tcp", "-timeout", "10000000")
+	case strings.HasPrefix(low, "decklink:"):
+		opts = append(opts, "-f", "decklink")
+		src = strings.TrimPrefix(src, "decklink:")
+	case strings.HasPrefix(low, "/dev/video"):
+		opts = append(opts, "-f", "v4l2")
+	}
+	return src, opts
+}
+
+// xaccelPos converts XAccel/overlay style W-w into overlay_cuda names.
+func xaccelPos(e string, gpu bool) string {
+	if e == "" {
+		return "0"
+	}
+	if !gpu {
+		return e // CPU overlay understands W,w,H,h directly
+	}
+	r := strings.NewReplacer("W", "main_w", "H", "main_h", "w", "overlay_w", "h", "overlay_h")
+	return r.Replace(e)
+}
+
+func videoGraph(s model.Stream, p model.Profile, gpu int, vSel string, logoIn int,
+	thumb bool, plan *Plan, env Env) ([]string, []string, string) {
+
+	onGPU := gpu >= 0
+	var g []string
+	chain := []string{}
+	if p.Deinterlace {
+		if onGPU {
+			chain = append(chain, "yadif_cuda=mode=0:deint=interlaced")
+		} else {
+			chain = append(chain, "yadif=mode=0:deint=interlaced")
+		}
+	}
+	// delogo and drawtext only exist on CPU: step down and back up if needed
+	cpuSteps := []string{}
+	if d := p.Delogo; d != nil && d.W > 0 && d.H > 0 {
+		cpuSteps = append(cpuSteps, fmt.Sprintf("delogo=x=%d:y=%d:w=%d:h=%d", d.X, d.Y, d.W, d.H))
+	}
+	if t := p.OverlayText; t != nil && t.Text != "" {
+		txt := filepath.Join(env.WorkDir, "stream", strconv.Itoa(s.ID), "overlay.txt")
+		plan.Files[txt] = t.Text
+		fs := t.FontSize
+		if fs == 0 {
+			fs = 28
+		}
+		col := t.Color
+		if col == "" {
+			col = "white"
+		}
+		cpuSteps = append(cpuSteps, fmt.Sprintf("drawtext=fontfile=%s:textfile=%s:reload=1:x=%d:y=%d:fontsize=%d:fontcolor=%s:borderw=2",
+			env.FontFile, txt, t.X, t.Y, fs, col))
+	}
+	if len(cpuSteps) > 0 {
+		if onGPU {
+			chain = append(chain, "hwdownload", "format=nv12")
+			chain = append(chain, cpuSteps...)
+			chain = append(chain, "hwupload_cuda")
+		} else {
+			chain = append(chain, cpuSteps...)
+		}
+	}
+	in := "[" + strings.TrimSuffix(vSel, "?") + "]"
+	cur := in
+	if len(chain) > 0 {
+		g = append(g, in+strings.Join(chain, ",")+"[pre]")
+		cur = "[pre]"
+	}
+	n := len(p.Video)
+	perVariant := false // logo scaled to each variant (needs known widths)
+	if logoIn > 0 && p.Overlay.SizePct > 0 {
+		perVariant = true
+		for _, v := range p.Video {
+			if v.Width <= 0 {
+				perVariant = false
+			}
+		}
+	}
+	if logoIn > 0 && !perVariant {
+		o := p.Overlay
+		op := o.Opacity
+		if op <= 0 || op > 1 {
+			op = 1
+		}
+		x, y := xaccelPos(o.X, onGPU), xaccelPos(o.Y, onGPU)
+		if onGPU {
+			g = append(g, fmt.Sprintf("[%d:v]format=rgba,colorchannelmixer=aa=%.2f,format=yuva420p,hwupload_cuda[lg]", logoIn, op))
+			g = append(g, fmt.Sprintf("%s[lg]overlay_cuda=x=%s:y=%s[ov]", cur, x, y))
+		} else {
+			g = append(g, fmt.Sprintf("[%d:v]format=rgba,colorchannelmixer=aa=%.2f[lg]", logoIn, op))
+			g = append(g, fmt.Sprintf("%s[lg]overlay=x=%s:y=%s[ov]", cur, x, y))
+		}
+		cur = "[ov]"
+	}
+	branches := n
+	if thumb {
+		branches++
+	}
+	outs := make([]string, branches)
+	for i := range outs {
+		outs[i] = fmt.Sprintf("[s%d]", i)
+	}
+	g = append(g, fmt.Sprintf("%ssplit=%d%s", cur, branches, strings.Join(outs, "")))
+
+	labels := make([]string, n)
+	for i, v := range p.Video {
+		lab := fmt.Sprintf("[v%d]", i)
+		var f []string
+		if onGPU {
+			sc := ""
+			if v.Width > 0 && v.Height > 0 {
+				sc = fmt.Sprintf("scale_cuda=%d:%d", v.Width, v.Height)
+			}
+			if p.PixelFormat != "" && p.PixelFormat != "auto" {
+				if sc == "" {
+					sc = "scale_cuda=format=" + p.PixelFormat
+				} else {
+					sc += ":format=" + p.PixelFormat
+				}
+			}
+			if sc != "" {
+				f = append(f, sc)
+			}
+		} else {
+			if v.Width > 0 && v.Height > 0 {
+				f = append(f, fmt.Sprintf("scale=%d:%d", v.Width, v.Height))
+			}
+			if p.PixelFormat != "" && p.PixelFormat != "auto" {
+				f = append(f, "format="+p.PixelFormat)
+			}
+		}
+		if len(f) == 0 {
+			f = []string{"null"}
+		}
+		if perVariant {
+			g = append(g, fmt.Sprintf("[s%d]%s[b%d]", i, strings.Join(f, ","), i))
+			lw := v.Width * p.Overlay.SizePct / 100
+			if lw < 2 {
+				lw = 2
+			}
+			x, y := xaccelPos(p.Overlay.X, onGPU), xaccelPos(p.Overlay.Y, onGPU)
+			if onGPU {
+				g = append(g, fmt.Sprintf("[l%d]scale=%d:-2,format=yuva420p,hwupload_cuda[lg%d]", i, lw, i))
+				g = append(g, fmt.Sprintf("[b%d][lg%d]overlay_cuda=x=%s:y=%s%s", i, i, x, y, lab))
+			} else {
+				g = append(g, fmt.Sprintf("[l%d]scale=%d:-2[lg%d]", i, lw, i))
+				g = append(g, fmt.Sprintf("[b%d][lg%d]overlay=x=%s:y=%s%s", i, i, x, y, lab))
+			}
+		} else {
+			g = append(g, fmt.Sprintf("[s%d]%s%s", i, strings.Join(f, ","), lab))
+		}
+		labels[i] = lab
+	}
+	if perVariant {
+		op := p.Overlay.Opacity
+		if op <= 0 || op > 1 {
+			op = 1
+		}
+		ls := make([]string, n)
+		for i := range ls {
+			ls[i] = fmt.Sprintf("[l%d]", i)
+		}
+		g = append(g, fmt.Sprintf("[%d:v]format=rgba,colorchannelmixer=aa=%.2f,split=%d%s", logoIn, op, n, strings.Join(ls, "")))
+	}
+	thumbLabel := ""
+	if thumb {
+		var jo *model.Output
+		for i := range s.Outputs {
+			if s.Outputs[i].Type == model.OutJPEG {
+				jo = &s.Outputs[i]
+			}
+		}
+		every := secs(jo.Seconds, 10)
+		if onGPU {
+			g = append(g, fmt.Sprintf("[s%d]fps=1/%d,scale_cuda=480:270,hwdownload,format=nv12[thumb]", n, every))
+		} else {
+			g = append(g, fmt.Sprintf("[s%d]fps=1/%d,scale=480:-2[thumb]", n, every))
+		}
+		thumbLabel = "[thumb]"
+	}
+	return g, labels, thumbLabel
+}
+
+func videoCodecArgs(i int, v model.VideoEncoder, p model.Profile) []string {
+	k := strconv.Itoa(i)
+	a := []string{"-c:v:" + k, v.Codec}
+	if v.Codec == "copy" {
+		return a
+	}
+	br := v.BitrateKbps
+	rc := strings.ToLower(v.RC)
+	if isNVENC(v.Codec) {
+		pr := p.Preset
+		if mapped, ok := nvPreset[pr]; ok {
+			pr = mapped
+		}
+		if pr == "" {
+			pr = "p3"
+		}
+		a = append(a, "-preset:v:"+k, pr)
+		if p.LowLatency {
+			a = append(a, "-tune:v:"+k, "ll", "-bf:v:"+k, "0", "-zerolatency:v:"+k, "1")
+		}
+		switch rc {
+		case "vbr":
+			a = append(a, "-rc:v:"+k, "vbr")
+		case "cq":
+			a = append(a, "-rc:v:"+k, "vbr", "-cq:v:"+k, strconv.Itoa(v.CQ))
+		default:
+			a = append(a, "-rc:v:"+k, "cbr")
+		}
+	} else { // libx264 / libx265
+		pr := p.Preset
+		if x, ok := x264Preset[pr]; ok {
+			pr = x
+		}
+		if pr != "" {
+			a = append(a, "-preset:v:"+k, pr)
+		}
+		if p.LowLatency {
+			a = append(a, "-tune:v:"+k, "zerolatency")
+		}
+		if rc == "cq" {
+			a = append(a, "-crf:v:"+k, strconv.Itoa(v.CQ))
+		}
+	}
+	if br > 0 && rc != "cq" {
+		a = append(a, "-b:v:"+k, fmt.Sprintf("%dk", br), "-maxrate:v:"+k, fmt.Sprintf("%dk", br))
+		buf := br * 2
+		if p.LowLatency {
+			buf = br
+		}
+		a = append(a, "-bufsize:v:"+k, fmt.Sprintf("%dk", buf))
+	}
+	if p.KeyframeFrames > 0 {
+		a = append(a, "-g:v:"+k, strconv.Itoa(p.KeyframeFrames), "-keyint_min:v:"+k, strconv.Itoa(p.KeyframeFrames))
+	}
+	if p.VideoProfile != "" && p.VideoProfile != "auto" {
+		a = append(a, "-profile:v:"+k, strings.ToLower(p.VideoProfile))
+	}
+	if p.VideoLevel != "" && p.VideoLevel != "auto" {
+		a = append(a, "-level:v:"+k, p.VideoLevel)
+	}
+	return a
+}
+
+// teeSlaves builds the "[options]target" list for the tee muxer.
+func teeSlaves(s model.Stream, nv int, subs bool, audioCodec string, env Env) ([]string, error) {
+	var out []string
+	id := strconv.Itoa(s.ID)
+	base := filepath.Join(env.WorkDir, "stream", id)
+	sub := ""
+	if subs {
+		sub = ",s"
+	}
+	sel := func(v int, tsLike bool) string {
+		x := fmt.Sprintf("v:%d,a", v)
+		if tsLike {
+			x += sub
+		}
+		return `select=\'` + x + `\'`
+	}
+	tsOpts := func() string {
+		o := "f=mpegts:onfail=ignore:mpegts_flags=+resend_headers+initial_discontinuity"
+		if s.ServiceID > 0 {
+			o += ":mpegts_service_id=" + strconv.Itoa(s.ServiceID)
+		}
+		if s.PMTStartPID > 0 {
+			o += ":mpegts_pmt_start_pid=" + strconv.Itoa(s.PMTStartPID)
+		}
+		if s.StartPID > 0 {
+			o += ":mpegts_start_pid=" + strconv.Itoa(s.StartPID)
+		}
+		if s.ServiceType != "" {
+			o += ":mpegts_service_type=" + s.ServiceType
+		}
+		return o
+	}
+	for _, o := range s.Outputs {
+		v := o.Variant
+		if v >= nv {
+			return nil, fmt.Errorf("output %s uses variant %d but profile has %d", o.Type, v, nv)
+		}
+		single := v
+		if single < 0 {
+			single = 0
+		}
+		if o.URL != "" && strings.ContainsAny(o.URL, "|[]\\'\n\r") {
+			return nil, fmt.Errorf("output URL has a character that is not allowed: %q", o.URL)
+		}
+		switch o.Type {
+		case model.OutUDP:
+			u := o.URL
+			sep := "?"
+			if strings.Contains(u, "?") {
+				sep = "&"
+			}
+			q := "pkt_size=1316&ttl=1"
+			if o.NIC != "" {
+				q += "&localaddr=" + o.NIC
+			}
+			out = append(out, fmt.Sprintf("[%s:%s]%s%s%s", tsOpts(), sel(single, true), u, sep, q))
+		case model.OutSRT:
+			if strings.Contains(o.URL, "mode=listener") {
+				return nil, errors.New("SRT listener would stop the whole channel until someone connects; use mode=caller, or push RTSP to MediaMTX and let it serve SRT")
+			}
+			out = append(out, fmt.Sprintf("[%s:%s]%s", tsOpts(), sel(single, true), o.URL))
+		case model.OutHTTPTS:
+			if v < 0 { // every variant gets its own HTTP-TS feed
+				for k := 0; k < nv; k++ {
+					out = append(out, fmt.Sprintf("[%s:%s]udp://127.0.0.1:%d?pkt_size=1316", tsOpts(), sel(k, true), HTTPTSPort(env, s.ID, k)))
+				}
+			} else {
+				out = append(out, fmt.Sprintf("[%s:%s]udp://127.0.0.1:%d?pkt_size=1316", tsOpts(), sel(v, true), HTTPTSPort(env, s.ID, v)))
+			}
+		case model.OutFile:
+			dir := filepath.Join(env.WorkDir, "rec", id)
+			out = append(out, fmt.Sprintf("[f=segment:onfail=ignore:segment_time=3600:segment_format=mpegts:strftime=1:reset_timestamps=1:%s]%s/%%Y%%m%%d-%%H%%M%%S.ts", sel(single, true), dir))
+		case model.OutHLS, model.OutHLSFMP4:
+			dir := base
+			typ := ""
+			if o.Type == model.OutHLSFMP4 {
+				dir = filepath.Join(base, "fmp4")
+				typ = ":hls_segment_type=fmp4"
+			}
+			hopt := fmt.Sprintf("f=hls:onfail=ignore:hls_time=%d:hls_list_size=%d:hls_flags=delete_segments+independent_segments+temp_file%s",
+				secs(o.Seconds, 2), secs(o.List, 5), typ)
+			if v < 0 && nv > 1 {
+				var parts []string
+				for k := 0; k < nv; k++ {
+					parts = append(parts, fmt.Sprintf("v:%d,agroup:aud", k))
+				}
+				parts = append(parts, "a:0,agroup:aud")
+				out = append(out, fmt.Sprintf("[%s:select=\\'v,a:0\\':master_pl_name=index.m3u8:var_stream_map=\\'%s\\']%s/%%v/index.m3u8",
+					hopt, strings.Join(parts, " "), dir))
+			} else {
+				out = append(out, fmt.Sprintf("[%s:select=\\'v:%d,a:0\\']%s/index.m3u8", hopt, single, dir))
+			}
+		case model.OutDASH:
+			dsel := fmt.Sprintf("v:%d,a:0", single)
+			if v < 0 {
+				dsel = "v,a:0"
+			}
+			out = append(out, fmt.Sprintf("[f=dash:onfail=ignore:select=\\'%s\\':seg_duration=%d:window_size=%d:extra_window_size=3:remove_at_exit=1:adaptation_sets=\\'id=0,streams=v id=1,streams=a\\']%s/dash/manifest.mpd",
+				dsel, secs(o.Seconds, 2), secs(o.List, 5), base))
+		case model.OutMSS:
+			msel := fmt.Sprintf("v:%d,a:0", single)
+			if v < 0 {
+				msel = "v,a:0"
+			}
+			out = append(out, fmt.Sprintf("[f=smoothstreaming:onfail=ignore:select=\\'%s\\':window_size=5:remove_at_exit=1]%s/mss", msel, base))
+		case model.OutRTMP:
+			out = append(out, fmt.Sprintf("[f=flv:onfail=ignore:select=\\'v:%d,a:0\\']%s", single, o.URL))
+		case model.OutRTSP:
+			out = append(out, fmt.Sprintf("[f=rtsp:onfail=ignore:rtsp_transport=tcp:select=\\'v:%d,a:0\\']%s", single, o.URL))
+		case model.OutIcecast:
+			f := "mp3"
+			if strings.Contains(audioCodec, "aac") {
+				f = "adts"
+			} else if audioCodec != "libmp3lame" && audioCodec != "mp3" {
+				return nil, errors.New("icecast/SHOUTcast needs AAC or MP3 audio in the profile")
+			}
+			out = append(out, fmt.Sprintf("[f=%s:onfail=ignore:select=\\'a:0\\']%s", f, o.URL))
+		case model.OutJPEG:
+			// handled outside the tee
+		default:
+			return nil, fmt.Errorf("unknown output type %q", o.Type)
+		}
+	}
+	return out, nil
+}
+
+func firstAudio(p model.Profile, mode model.Mode) string {
+	if mode == model.ModeCopy || len(p.Audio) == 0 {
+		return "copy"
+	}
+	return p.Audio[0].Codec
+}
+
+func validate(s model.Stream, p model.Profile) error {
+	check := func(name, v string, re *regexp.Regexp) error {
+		if !re.MatchString(v) {
+			return fmt.Errorf("%s has characters that are not allowed: %q", name, v)
+		}
+		return nil
+	}
+	for _, src := range s.Sources {
+		if strings.ContainsAny(src, "\n\r\x00") {
+			return errors.New("source URL has a line break")
+		}
+	}
+	for name, v := range map[string]string{"video_map": s.VideoMap, "audio_map": s.AudioMap, "subtitle_map": s.SubtitleMap} {
+		if v != "" && !mapSpec.MatchString(v) {
+			return fmt.Errorf("%s %q: use forms like v:0, a, a:1, s:0?", name, v)
+		}
+	}
+	if !serviceTypes[s.ServiceType] {
+		return fmt.Errorf("unknown service type %q", s.ServiceType)
+	}
+	for _, f := range s.FormatFlags {
+		switch f {
+		case "genpts", "igndts", "ignidx", "discardcorrupt", "nobuffer", "nofillin":
+		default:
+			return fmt.Errorf("format flag %q not supported", f)
+		}
+	}
+	for name, v := range map[string]string{"input_nic": s.InputNIC, "color_range": s.ColorRange,
+		"color_space": s.ColorSpace, "color_primaries": s.ColorPrim, "color_trc": s.ColorTRC,
+		"preset": p.Preset, "video_profile": p.VideoProfile, "video_level": p.VideoLevel,
+		"pixel_format": p.PixelFormat, "aspect_ratio": p.AspectRatio, "video_sync": p.VideoSync} {
+		if err := check(name, v, safeWord); err != nil {
+			return err
+		}
+	}
+	for _, o := range s.Outputs {
+		if err := check("output nic", o.NIC, safeWord); err != nil {
+			return err
+		}
+	}
+	for _, v := range p.Video {
+		if err := check("video codec", v.Codec, safeWord); err != nil {
+			return err
+		}
+	}
+	for _, ae := range p.Audio {
+		if err := check("audio codec", ae.Codec, safeWord); err != nil {
+			return err
+		}
+	}
+	if o := p.Overlay; o != nil {
+		if err := check("overlay x", o.X, safeExpr); err != nil {
+			return err
+		}
+		if err := check("overlay y", o.Y, safeExpr); err != nil {
+			return err
+		}
+		if strings.ContainsAny(o.Image, ":,;[]'\\\n") {
+			return errors.New("overlay image path has a character that is not allowed")
+		}
+	}
+	if t := p.OverlayText; t != nil && !regexp.MustCompile(`^(#[0-9a-fA-F]{6}|[a-z]*)$`).MatchString(t.Color) {
+		return errors.New("overlay text color must be a name or #rrggbb")
+	}
+	return nil
+}

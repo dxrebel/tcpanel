@@ -1,0 +1,9 @@
+[Unit]
+Description=Apply tcpanel network protection when the panel saves it
+
+[Path]
+PathChanged=/var/lib/tcpanel/network.json
+Unit=tcpanel-netguard.service
+
+[Install]
+WantedBy=multi-user.target

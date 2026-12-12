@@ -1,0 +1,752 @@
+package api
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	"tcpanel/internal/detect"
+	"tcpanel/internal/ffcmd"
+	"tcpanel/internal/model"
+	"tcpanel/internal/network"
+	"tcpanel/internal/scan"
+)
+
+// Panel holds what the panel pages need besides the supervisor.
+type Panel struct {
+	NetPath  string // /var/lib/tcpanel/network.json
+	LogoDir  string // /var/lib/tcpanel/logos
+	Net      *network.Monitor
+	FFmpegCL string
+}
+
+func (s *Server) panelRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("GET /api/dashboard", s.auth(s.dashboard))
+	mux.HandleFunc("GET /api/config", s.auth(s.getConfig))
+	mux.HandleFunc("POST /api/streams", s.auth(s.saveStream))
+	mux.HandleFunc("PUT /api/streams/{id}", s.auth(s.saveStream))
+	mux.HandleFunc("DELETE /api/streams/{id}", s.auth(s.deleteStream))
+	mux.HandleFunc("POST /api/profiles", s.auth(s.saveProfile))
+	mux.HandleFunc("PUT /api/profiles/{id}", s.auth(s.saveProfile))
+	mux.HandleFunc("DELETE /api/profiles/{id}", s.auth(s.deleteProfile))
+	mux.HandleFunc("POST /api/audio-presets", s.auth(s.saveAudioPreset))
+	mux.HandleFunc("DELETE /api/audio-presets/{id}", s.auth(s.deleteAudioPreset))
+	mux.HandleFunc("POST /api/preview", s.auth(s.preview))
+	mux.HandleFunc("GET /api/logos", s.auth(s.listLogos))
+	mux.HandleFunc("POST /api/logos", s.auth(s.uploadLogo))
+	mux.HandleFunc("DELETE /api/logos/{name}", s.auth(s.deleteLogo))
+	mux.HandleFunc("GET /api/logos/{name}/image", s.auth(s.logoImage))
+	mux.HandleFunc("POST /api/split", s.auth(s.split))
+	mux.HandleFunc("GET /api/network", s.auth(s.getNetwork))
+	mux.HandleFunc("POST /api/network", s.auth(s.saveNetwork))
+	mux.HandleFunc("GET /api/events", s.auth(s.events))
+	mux.HandleFunc("POST /api/restart-all", s.auth(s.restartAll))
+	mux.HandleFunc("GET /api/diagnostics", s.auth(s.diagnostics))
+	mux.HandleFunc("POST /api/diagnostics/send", s.auth(s.sendDiagnostics))
+	mux.HandleFunc("GET /api/remote", s.auth(s.remoteStatus))
+	mux.HandleFunc("POST /api/remote", s.auth(s.remoteAction))
+}
+
+func readJSON(w http.ResponseWriter, r *http.Request, v any, max int64) bool {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, max)).Decode(v); err != nil {
+		http.Error(w, "bad json: "+err.Error(), 400)
+		return false
+	}
+	return true
+}
+
+// ---------------------------------------------------------------- dashboard
+
+func (s *Server) dashboard(w http.ResponseWriter, r *http.Request) {
+	st := network.LoadSettings(s.Panel.NetPath)
+	cards := s.Panel.Net.Cards(st)
+	var in, out float64
+	hasIn, hasOut := false, false
+	for _, c := range cards {
+		if c.Role == network.RoleInput {
+			in += c.RxMbps
+			hasIn = true
+		}
+		if c.Role == network.RoleOutput {
+			out += c.TxMbps
+			hasOut = true
+		}
+	}
+	if !hasIn || !hasOut { // roles not set yet: whole server
+		for _, c := range cards {
+			if !hasIn {
+				in += c.RxMbps
+			}
+			if !hasOut {
+				out += c.TxMbps
+			}
+		}
+	}
+	statuses := s.Mgr.Statuses()
+	assigned := map[int]int{}
+	live, alerts := 0, 0
+	for _, x := range statuses {
+		if x.State == "running" {
+			live++
+		}
+		if x.State == "error" || x.State == "restarting" {
+			alerts++
+		}
+		if x.GPU >= 0 && x.State != "stopped" {
+			assigned[x.GPU]++
+		}
+	}
+	writeJSON(w, map[string]any{
+		"live": live, "configured": len(statuses), "alerts": alerts,
+		"input_mbps": in, "output_mbps": out, "roles_set": hasIn && hasOut,
+		"gpus": ffcmd.QueryGPUs(), "assigned": assigned, "streams": statuses,
+		"cards": cards, "events": first(s.Mgr.Events(), 8),
+		"ffmpeg": ffcmd.Probe(s.Mgr.FFmpeg), "stream_listen": streamListen(s), "version": s.Version,
+	})
+}
+
+// streamListen is where viewers fetch HLS/HTTP-TS (stream port, or the panel port).
+func streamListen(s *Server) string {
+	c := s.Settings.Get()
+	if c.StreamListen != "" {
+		return c.StreamListen
+	}
+	return c.PanelListen
+}
+
+func first[T any](a []T, n int) []T {
+	if len(a) > n {
+		return a[:n]
+	}
+	return a
+}
+
+func (s *Server) events(w http.ResponseWriter, r *http.Request) { writeJSON(w, s.Mgr.Events()) }
+
+func (s *Server) restartAll(w http.ResponseWriter, r *http.Request) {
+	s.Mgr.RestartAll()
+	writeJSON(w, map[string]bool{"ok": true})
+}
+
+// ---------------------------------------------------------------- config
+
+type logoInfo struct {
+	Name   string `json:"name"`
+	Path   string `json:"path"`
+	UsedBy int    `json:"used_by"`
+}
+
+func (s *Server) logos(cfg *model.Config) []logoInfo {
+	ents, _ := os.ReadDir(s.Panel.LogoDir)
+	var out []logoInfo
+	for _, e := range ents {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".png") {
+			continue
+		}
+		p := filepath.Join(s.Panel.LogoDir, e.Name())
+		n := 0
+		for _, st := range cfg.Streams {
+			if eff, err := cfg.Effective(st); err == nil && eff.Overlay != nil && eff.Overlay.Image == p {
+				n++
+			}
+		}
+		out = append(out, logoInfo{strings.TrimSuffix(e.Name(), ".png"), p, n})
+	}
+	return out
+}
+
+func (s *Server) getConfig(w http.ResponseWriter, r *http.Request) {
+	cfg := s.Mgr.Config()
+	st := network.LoadSettings(s.Panel.NetPath)
+	writeJSON(w, map[string]any{
+		"profiles": cfg.Profiles, "streams": cfg.Streams, "audio_presets": cfg.AudioPresets,
+		"logos": s.logos(cfg), "gpus": ffcmd.QueryGPUs(), "cards": s.Panel.Net.Cards(st),
+		"tie_to_card": st.TieStreamToCard,
+	})
+}
+
+func (s *Server) saveStream(w http.ResponseWriter, r *http.Request) {
+	var st model.Stream
+	if !readJSON(w, r, &st, 1<<20) {
+		return
+	}
+	if idStr := r.PathValue("id"); idStr != "" {
+		id, err := strconv.Atoi(idStr)
+		if err != nil {
+			http.Error(w, "bad id", 400)
+			return
+		}
+		st.ID = id
+	}
+	st.Name = strings.TrimSpace(st.Name)
+	if st.Name == "" {
+		http.Error(w, "channel name is empty", 400)
+		return
+	}
+	var clean []string
+	for _, src := range st.Sources {
+		if src = strings.TrimSpace(src); src != "" {
+			clean = append(clean, normalizeSource(src))
+		}
+	}
+	if len(clean) == 0 {
+		http.Error(w, "source address is empty", 400)
+		return
+	}
+	st.Sources = clean
+	if st.Overlay != nil && st.Overlay.Image != "" && filepath.Dir(st.Overlay.Image) != s.Panel.LogoDir {
+		http.Error(w, "logo must come from the logo library", 400)
+		return
+	}
+	if ns := network.LoadSettings(s.Panel.NetPath); ns.TieStreamToCard {
+		if k := detect.Detect(clean[0]); (k == detect.UDPMulticast) && st.InputNIC == "" {
+			http.Error(w, "choose the card to read this multicast from ('tie each stream to its card' is on)", 400)
+			return
+		}
+		for _, o := range st.Outputs {
+			if o.Type == model.OutUDP && o.NIC == "" && isMulticastURL(o.URL) {
+				http.Error(w, "choose the send-out card for "+o.URL, 400)
+				return
+			}
+		}
+	}
+	// try the command before saving, so a broken channel is never stored
+	if _, err := s.Mgr.PreviewPlan(st); err != nil {
+		http.Error(w, err.Error(), 400)
+		return
+	}
+	isNew := st.ID == 0
+	err := s.Mgr.UpdateConfig(func(c *model.Config) error {
+		if isNew {
+			st.ID = c.NextStreamID()
+			c.Streams = append(c.Streams, st)
+			return nil
+		}
+		old := c.Stream(st.ID)
+		if old == nil {
+			return fmt.Errorf("stream %d not found", st.ID)
+		}
+		*old = st
+		return nil
+	})
+	if err != nil {
+		http.Error(w, err.Error(), 400)
+		return
+	}
+	s.ensureHTTPTS(st)
+	if r.URL.Query().Get("start") == "1" && st.Enabled {
+		_ = s.Mgr.Start(st.ID)
+	}
+	s.Mgr.Event(false, "%s: saved", st.Name)
+	writeJSON(w, st)
+}
+
+// ensureHTTPTS opens the loopback ports of a (new) HTTP-TS output.
+func (s *Server) ensureHTTPTS(st model.Stream) {
+	nv := 1
+	if p, err := s.Mgr.Config().Effective(st); err == nil && len(p.Video) > 0 &&
+		(p.Mode == model.ModeTranscode || p.Mode == model.ModeLogo) {
+		nv = len(p.Video)
+	}
+	for _, o := range st.Outputs {
+		if o.Type != model.OutHTTPTS {
+			continue
+		}
+		for v := 0; v < nv; v++ {
+			if o.Variant < 0 || o.Variant == v {
+				_ = s.Hub.Listen(ffcmd.HTTPTSPort(s.Mgr.Env, st.ID, v))
+			}
+		}
+	}
+}
+
+func isMulticastURL(u string) bool {
+	k := detect.Detect(u)
+	return k == detect.UDPMulticast
+}
+
+// normalizeSource turns "239.1.1.1:1234" into "udp://@239.1.1.1:1234".
+func normalizeSource(src string) string {
+	if !strings.Contains(src, "://") && !strings.HasPrefix(src, "/") && !strings.HasPrefix(src, "decklink:") {
+		if host, _, err := net.SplitHostPort(src); err == nil && net.ParseIP(host) != nil {
+			if net.ParseIP(host).IsMulticast() {
+				return "udp://@" + src
+			}
+			return "udp://" + src
+		}
+	}
+	return src
+}
+
+func (s *Server) deleteStream(w http.ResponseWriter, r *http.Request) {
+	id, err := idOf(r)
+	if err != nil {
+		http.Error(w, "bad id", 400)
+		return
+	}
+	s.Mgr.Stop(id)
+	err = s.Mgr.UpdateConfig(func(c *model.Config) error {
+		for i, st := range c.Streams {
+			if st.ID == id {
+				c.Streams = append(c.Streams[:i], c.Streams[i+1:]...)
+				return nil
+			}
+		}
+		return fmt.Errorf("stream %d not found", id)
+	})
+	if err != nil {
+		http.Error(w, err.Error(), 400)
+		return
+	}
+	writeJSON(w, map[string]bool{"ok": true})
+}
+
+func (s *Server) saveProfile(w http.ResponseWriter, r *http.Request) {
+	var p model.Profile
+	if !readJSON(w, r, &p, 1<<20) {
+		return
+	}
+	if idStr := r.PathValue("id"); idStr != "" {
+		p.ID, _ = strconv.Atoi(idStr)
+	}
+	p.Name = strings.TrimSpace(p.Name)
+	if p.Name == "" {
+		http.Error(w, "profile name is empty", 400)
+		return
+	}
+	// check the profile builds a valid command
+	test := model.Stream{ID: 1, Name: "test", Sources: []string{"udp://@239.0.0.1:1234"}, Custom: &p,
+		Outputs: []model.Output{{Type: model.OutHLS}}}
+	if p.Mode == model.ModeLogo {
+		test.Custom.Mode = model.ModeTranscode
+	}
+	if _, err := s.Mgr.PreviewPlan(test); err != nil {
+		http.Error(w, err.Error(), 400)
+		return
+	}
+	isNew := p.ID == 0
+	err := s.Mgr.UpdateConfig(func(c *model.Config) error {
+		if isNew {
+			p.ID = c.NextProfileID()
+			c.Profiles = append(c.Profiles, p)
+			return nil
+		}
+		old := c.Profile(p.ID)
+		if old == nil {
+			return fmt.Errorf("profile %d not found", p.ID)
+		}
+		*old = p
+		return nil
+	})
+	if err != nil {
+		http.Error(w, err.Error(), 400)
+		return
+	}
+	writeJSON(w, p)
+}
+
+func (s *Server) deleteProfile(w http.ResponseWriter, r *http.Request) {
+	id, err := idOf(r)
+	if err != nil {
+		http.Error(w, "bad id", 400)
+		return
+	}
+	err = s.Mgr.UpdateConfig(func(c *model.Config) error {
+		for _, st := range c.Streams {
+			if st.Custom == nil && st.ProfileID == id {
+				return fmt.Errorf("profile is used by %q; change that channel first", st.Name)
+			}
+		}
+		for i, p := range c.Profiles {
+			if p.ID == id {
+				c.Profiles = append(c.Profiles[:i], c.Profiles[i+1:]...)
+				return nil
+			}
+		}
+		return errors.New("profile not found")
+	})
+	if err != nil {
+		http.Error(w, err.Error(), 400)
+		return
+	}
+	writeJSON(w, map[string]bool{"ok": true})
+}
+
+func (s *Server) saveAudioPreset(w http.ResponseWriter, r *http.Request) {
+	var a model.AudioPreset
+	if !readJSON(w, r, &a, 8192) {
+		return
+	}
+	a.Name = strings.TrimSpace(a.Name)
+	switch a.Codec {
+	case "aac", "ac3", "libmp3lame", "libfdk_aac", "copy":
+	default:
+		http.Error(w, "codec must be aac, ac3, libmp3lame or copy", 400)
+		return
+	}
+	if a.Name == "" {
+		http.Error(w, "name is empty", 400)
+		return
+	}
+	err := s.Mgr.UpdateConfig(func(c *model.Config) error {
+		if a.ID == 0 {
+			for _, x := range c.AudioPresets {
+				if x.ID >= a.ID {
+					a.ID = x.ID + 1
+				}
+			}
+			if a.ID == 0 {
+				a.ID = 1
+			}
+			c.AudioPresets = append(c.AudioPresets, a)
+			return nil
+		}
+		for i := range c.AudioPresets {
+			if c.AudioPresets[i].ID == a.ID {
+				c.AudioPresets[i] = a
+				return nil
+			}
+		}
+		return errors.New("preset not found")
+	})
+	if err != nil {
+		http.Error(w, err.Error(), 400)
+		return
+	}
+	writeJSON(w, a)
+}
+
+func (s *Server) deleteAudioPreset(w http.ResponseWriter, r *http.Request) {
+	id, _ := idOf(r)
+	err := s.Mgr.UpdateConfig(func(c *model.Config) error {
+		for i, x := range c.AudioPresets {
+			if x.ID == id {
+				c.AudioPresets = append(c.AudioPresets[:i], c.AudioPresets[i+1:]...)
+				return nil
+			}
+		}
+		return errors.New("preset not found")
+	})
+	if err != nil {
+		http.Error(w, err.Error(), 400)
+		return
+	}
+	writeJSON(w, map[string]bool{"ok": true})
+}
+
+// ---------------------------------------------------------------- preview
+
+func (s *Server) preview(w http.ResponseWriter, r *http.Request) {
+	var st model.Stream
+	if !readJSON(w, r, &st, 1<<20) {
+		return
+	}
+	for i := range st.Sources {
+		st.Sources[i] = normalizeSource(strings.TrimSpace(st.Sources[i]))
+	}
+	kind := ""
+	if len(st.Sources) > 0 {
+		kind = string(detect.Detect(st.Sources[0]))
+	}
+	eff, effErr := s.Mgr.Config().Effective(st)
+	plan, err := s.Mgr.PreviewPlan(st)
+	resp := map[string]any{"kind": kind, "steps": steps(eff, st, plan)}
+	if err != nil {
+		resp["error"] = err.Error()
+	} else if effErr == nil {
+		resp["preview"] = Preview(plan.Args)
+		resp["gpu"] = plan.GPU
+	}
+	writeJSON(w, resp)
+}
+
+type step struct {
+	Text string `json:"text"`
+	Tag  string `json:"tag,omitempty"` // GPU / CPU
+}
+
+func steps(p model.Profile, s model.Stream, plan *ffcmd.Plan) []step {
+	on := "CPU"
+	if plan != nil && plan.GPU >= 0 {
+		on = "GPU"
+	}
+	out := []step{{Text: "Read the input"}}
+	switch p.Mode {
+	case model.ModeTranscode, model.ModeLogo:
+		out = append(out, step{"Decode video", on})
+		if p.Deinterlace {
+			out = append(out, step{"Deinterlace", on})
+		}
+		if p.Delogo != nil && p.Delogo.W > 0 {
+			out = append(out, step{"Remove old logo (delogo)", "CPU"})
+		}
+		if p.OverlayText != nil && p.OverlayText.Text != "" {
+			out = append(out, step{"Draw text", "CPU"})
+		}
+		out = append(out, step{fmt.Sprintf("Scale to each variant (%d)", len(p.Video)), on})
+		if p.Mode == model.ModeLogo {
+			out = append(out, step{"Add the logo", on})
+		}
+		out = append(out, step{"Encode video", on})
+		if len(p.Audio) > 0 {
+			out = append(out, step{Text: "Re-encode the audio"})
+		} else {
+			out = append(out, step{Text: "Copy the audio"})
+		}
+	case model.ModeAudioOnly:
+		out = append(out, step{Text: "Copy the video as it is"}, step{Text: "Re-encode the audio"})
+	default:
+		out = append(out, step{Text: "Copy video and audio as they are"})
+	}
+	out = append(out, step{Text: fmt.Sprintf("Send to %d output(s)", len(s.Outputs))})
+	return out
+}
+
+// ---------------------------------------------------------------- logos
+
+var logoName = regexp.MustCompile(`^[A-Za-z0-9_\-]{1,40}$`)
+
+func (s *Server) listLogos(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, s.logos(s.Mgr.Config()))
+}
+
+func (s *Server) uploadLogo(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, 3<<20)
+	if err := r.ParseMultipartForm(3 << 20); err != nil {
+		http.Error(w, "file too big (max 2 MB)", 400)
+		return
+	}
+	name := strings.TrimSpace(r.FormValue("name"))
+	if !logoName.MatchString(name) {
+		http.Error(w, "logo name: letters, digits, - and _ only", 400)
+		return
+	}
+	f, _, err := r.FormFile("file")
+	if err != nil {
+		http.Error(w, "no file", 400)
+		return
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, 2<<20+1))
+	if err != nil || len(b) > 2<<20 {
+		http.Error(w, "file too big (max 2 MB)", 400)
+		return
+	}
+	if !bytes.HasPrefix(b, []byte("\x89PNG\r\n\x1a\n")) {
+		http.Error(w, "only PNG files (transparent background works best)", 400)
+		return
+	}
+	_ = os.MkdirAll(s.Panel.LogoDir, 0o750)
+	if err := os.WriteFile(filepath.Join(s.Panel.LogoDir, name+".png"), b, 0o640); err != nil {
+		http.Error(w, err.Error(), 500)
+		return
+	}
+	s.Mgr.Event(false, "logo %s uploaded", name)
+	writeJSON(w, logoInfo{Name: name, Path: filepath.Join(s.Panel.LogoDir, name+".png")})
+}
+
+func (s *Server) deleteLogo(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	if !logoName.MatchString(name) {
+		http.NotFound(w, r)
+		return
+	}
+	for _, l := range s.logos(s.Mgr.Config()) {
+		if l.Name == name && l.UsedBy > 0 {
+			http.Error(w, fmt.Sprintf("logo is used by %d channel(s)", l.UsedBy), 400)
+			return
+		}
+	}
+	if err := os.Remove(filepath.Join(s.Panel.LogoDir, name+".png")); err != nil {
+		http.Error(w, "not found", 404)
+		return
+	}
+	writeJSON(w, map[string]bool{"ok": true})
+}
+
+func (s *Server) logoImage(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	if !logoName.MatchString(name) {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", "image/png")
+	http.ServeFile(w, r, filepath.Join(s.Panel.LogoDir, name+".png"))
+}
+
+// ---------------------------------------------------------------- scan + split
+
+func (s *Server) scanInput(w http.ResponseWriter, r *http.Request) {
+	var q struct {
+		URL     string `json:"url"`
+		NIC     string `json:"nic"`
+		Seconds int    `json:"seconds"`
+	}
+	if !readJSON(w, r, &q, 8192) {
+		return
+	}
+	u := normalizeSource(strings.TrimSpace(q.URL))
+	if u == "" || strings.ContainsAny(u, "\n\r\x00") || strings.HasPrefix(u, "-") {
+		http.Error(w, "bad address", 400)
+		return
+	}
+	if k := detect.Detect(u); k == detect.UDPMulticast || k == detect.UDP {
+		sep := "?"
+		if strings.Contains(u, "?") {
+			sep = "&"
+		}
+		u += sep + "fifo_size=1000000&overrun_nonfatal=1&buffer_size=8388608&reuse=1"
+		if q.NIC != "" {
+			if !net4(q.NIC) {
+				http.Error(w, "bad card address", 400)
+				return
+			}
+			u += "&localaddr=" + q.NIC
+		}
+	}
+	if q.Seconds <= 0 || q.Seconds > 15 {
+		q.Seconds = 5
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
+	defer cancel()
+	res, err := scan.Run(ctx, s.FFprobe, s.Mgr.FFmpeg, u, q.Seconds)
+	if err != nil {
+		http.Error(w, err.Error(), 502)
+		return
+	}
+	res.URL = normalizeSource(strings.TrimSpace(q.URL))
+	writeJSON(w, res)
+}
+
+type splitReq struct {
+	URL      string `json:"url"`
+	InputNIC string `json:"input_nic"`
+	Mode     string `json:"mode"` // copy, audio, transcode
+	Prefix   string `json:"prefix"`
+	First    string `json:"first_output"` // udp://239.20.1.1:5000
+	Step     string `json:"step"`         // port or ip
+	OutNIC   string `json:"output_nic"`
+	Profile  int    `json:"profile_id"` // for transcode
+	GPU      string `json:"gpu"`
+	Programs []struct {
+		Program int    `json:"program"`
+		Name    string `json:"name"`
+	} `json:"programs"`
+	Start bool `json:"start"`
+}
+
+func (s *Server) split(w http.ResponseWriter, r *http.Request) {
+	var q splitReq
+	if !readJSON(w, r, &q, 1<<20) {
+		return
+	}
+	if len(q.Programs) == 0 {
+		http.Error(w, "no channels selected", 400)
+		return
+	}
+	first := strings.TrimSpace(q.First)
+	if !strings.Contains(first, "://") {
+		first = "udp://" + first
+	}
+	host, portS, err := net.SplitHostPort(strings.TrimPrefix(strings.SplitN(first, "?", 2)[0], "udp://"))
+	ip := net.ParseIP(host).To4()
+	port, perr := strconv.Atoi(portS)
+	if err != nil || ip == nil || perr != nil || port < 1 || port > 65535 {
+		http.Error(w, "first output address must look like udp://239.20.1.1:5000", 400)
+		return
+	}
+	cfg := s.Mgr.Config()
+	var news []model.Stream
+	for i, p := range q.Programs {
+		oip, oport := make(net.IP, 4), port
+		copy(oip, ip)
+		if q.Step == "ip" {
+			v := uint32(ip[0])<<24 | uint32(ip[1])<<16 | uint32(ip[2])<<8 | uint32(ip[3])
+			v += uint32(i)
+			oip = net.IPv4(byte(v>>24), byte(v>>16), byte(v>>8), byte(v)).To4()
+		} else {
+			oport = port + i
+			if oport > 65535 {
+				http.Error(w, "too many channels for this port range", 400)
+				return
+			}
+		}
+		name := strings.TrimSpace(p.Name)
+		if name == "" {
+			name = fmt.Sprintf("Program %d", p.Program)
+		}
+		st := model.Stream{Name: q.Prefix + name, Enabled: true, Sources: []string{normalizeSource(q.URL)},
+			InputNIC: q.InputNIC, Program: p.Program, GPU: model.GPUChoice(q.GPU),
+			ServiceID: p.Program, ServiceName: name,
+			Outputs: []model.Output{{Type: model.OutUDP, URL: fmt.Sprintf("udp://%s:%d", oip, oport), NIC: q.OutNIC}}}
+		switch q.Mode {
+		case "audio":
+			st.Custom = &model.Profile{Name: "split-audio", Mode: model.ModeAudioOnly,
+				Audio: []model.AudioEncoder{{Codec: "aac", BitrateKbps: 128}}, AudioChannels: 2, AudioSampleRate: 48000}
+		case "transcode":
+			if cfg.Profile(q.Profile) == nil {
+				http.Error(w, "choose a video profile for GPU transcode", 400)
+				return
+			}
+			st.ProfileID = q.Profile
+		default:
+			st.Custom = &model.Profile{Name: "split-copy", Mode: model.ModeCopy}
+		}
+		if _, err := s.Mgr.PreviewPlan(st); err != nil {
+			http.Error(w, fmt.Sprintf("%s: %v", name, err), 400)
+			return
+		}
+		news = append(news, st)
+	}
+	var ids []int
+	err = s.Mgr.UpdateConfig(func(c *model.Config) error {
+		for _, st := range news {
+			st.ID = c.NextStreamID()
+			ids = append(ids, st.ID)
+			c.Streams = append(c.Streams, st)
+		}
+		return nil
+	})
+	if err != nil {
+		http.Error(w, err.Error(), 400)
+		return
+	}
+	if q.Start {
+		for _, id := range ids {
+			_ = s.Mgr.Start(id)
+		}
+	}
+	s.Mgr.Event(false, "split %s into %d channels", q.URL, len(ids))
+	writeJSON(w, map[string]any{"created": ids})
+}
+
+// ---------------------------------------------------------------- network
+
+func (s *Server) getNetwork(w http.ResponseWriter, r *http.Request) {
+	st := network.LoadSettings(s.Panel.NetPath)
+	writeJSON(w, map[string]any{"settings": st, "cards": s.Panel.Net.Cards(st), "rules": network.Rules(st)})
+}
+
+func (s *Server) saveNetwork(w http.ResponseWriter, r *http.Request) {
+	var st network.Settings
+	if !readJSON(w, r, &st, 65536) {
+		return
+	}
+	if err := network.SaveSettings(s.Panel.NetPath, st); err != nil {
+		http.Error(w, err.Error(), 400)
+		return
+	}
+	s.Mgr.Event(false, "network protection settings changed")
+	writeJSON(w, map[string]any{"ok": true, "rules": network.Rules(st)})
+}

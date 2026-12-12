@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Network cards</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Space+Grotesk:wght@500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#0e1116}
+a{color:#7cc4ff}a:hover{color:#b3dcff}
+.card{box-sizing:border-box;padding:20px;background:#151a22;border:1px solid #232b37;border-radius:12px;display:flex;flex-direction:column;gap:16px}
+.card h2{margin:0;font-size:16px;font-weight:600;color:#fff}
+.t{width:100%;min-width:900px;border-collapse:separate;border-spacing:0;overflow:clip;border:1px solid #232b37;border-radius:8px}
+.t th{padding:12px 16px;text-align:left;font-size:12px;font-weight:500;color:#98a2b3;background:#121820;border-bottom:1px solid #232b37}
+.t td{padding:12px 16px;border-bottom:1px solid #1d2430;vertical-align:middle}
+.t tbody tr:last-child td{border-bottom:0}
+.t tbody tr:last-child th{border-bottom:0}
+</style>
+</helmet>
+<div style="min-height:100vh;background:#0e1116;color:#e6eaf0;font-family:Inter,system-ui,sans-serif;font-size:14px;line-height:1.5">
+
+<header style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;padding:14px 32px;background:#0b0e13;border-bottom:1px solid #1d2430">
+<div style="display:flex;align-items:center;gap:10px">
+<svg width="28" height="28" viewBox="0 0 28 28" fill="none" aria-hidden="true"><rect x="1" y="1" width="26" height="26" rx="7" fill="#4ade80"/><path d="M8 19V13M14 19V9M20 19V15" stroke="#06210f" stroke-width="2.4" stroke-linecap="round"/></svg>
+<span style="font-family:'Space Grotesk',Inter,sans-serif;font-weight:600;font-size:17px;color:#fff">Transcode Panel</span>
+<span style="color:#98a2b3;margin-left:8px">Network cards and protection</span>
+</div>
+<a href="Main.dc.html" style="display:inline-flex;align-items:center;min-height:44px;padding:0 4px">Back to dashboard</a>
+</header>
+
+<div style="box-sizing:border-box;padding:28px 32px;display:flex;flex-direction:column;gap:24px">
+
+<div>
+<h1 style="margin:0;font-family:'Space Grotesk',Inter,sans-serif;font-size:28px;font-weight:600;color:#fff">Network cards and protection</h1>
+<div style="color:#98a2b3;font-size:13px">Each stream is tied to one card by name. Streams and IGMP stay off your main network. Sample data.</div>
+</div>
+
+<section class="card">
+<h2>Cards on this server</h2>
+<div style="overflow-x:auto">
+<table class="t">
+<thead>
+<tr>
+<th scope="col" style="width:10%">Card</th>
+<th scope="col" style="width:15%">Address</th>
+<th scope="col" style="width:29%">Used for</th>
+<th scope="col" style="width:11%">Link</th>
+<th scope="col" style="width:11%">Traffic in</th>
+<th scope="col" style="width:11%">Traffic out</th>
+<th scope="col" style="width:13%">Protection</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<th scope="row" style="padding:12px 16px;text-align:left;font-weight:500;color:#fff;background:transparent;border-bottom:1px solid #1d2430;font-size:14px">eth0</th>
+<td><span style="font-family:'JetBrains Mono',monospace;font-size:12px;color:#b6beca">192.168.1.10</span></td>
+<td>Main network and panel access</td>
+<td>1 Gbps</td>
+<td>12 Mbps</td>
+<td>3 Mbps</td>
+<td><span style="padding:3px 10px;border-radius:999px;background:#12341f;color:#86efac;font-size:12px;white-space:nowrap">Multicast blocked</span></td>
+</tr>
+<tr>
+<th scope="row" style="padding:12px 16px;text-align:left;font-weight:500;color:#fff;background:transparent;border-bottom:1px solid #1d2430;font-size:14px">eth1</th>
+<td><span style="font-family:'JetBrains Mono',monospace;font-size:12px;color:#b6beca">10.0.1.2</span></td>
+<td>FTA input, multicast comes in here</td>
+<td>1 Gbps</td>
+<td>148 Mbps</td>
+<td>1 Mbps</td>
+<td><span style="padding:3px 10px;border-radius:999px;background:#10294a;color:#a9d1ff;font-size:12px;white-space:nowrap">Input only</span></td>
+</tr>
+<tr>
+<th scope="row" style="padding:12px 16px;text-align:left;font-weight:500;color:#fff;background:transparent;border-bottom:1px solid #1d2430;font-size:14px">eth2</th>
+<td><span style="font-family:'JetBrains Mono',monospace;font-size:12px;color:#b6beca">10.0.2.2</span></td>
+<td>Output A, direct cable to server A</td>
+<td>1 Gbps</td>
+<td>0 Mbps</td>
+<td>96 Mbps</td>
+<td><span style="padding:3px 10px;border-radius:999px;background:#2a1f45;color:#d8c8ff;font-size:12px;white-space:nowrap">Output only</span></td>
+</tr>
+<tr>
+<th scope="row" style="padding:12px 16px;text-align:left;font-weight:500;color:#fff;background:transparent;border-bottom:1px solid #1d2430;font-size:14px">eth3</th>
+<td><span style="font-family:'JetBrains Mono',monospace;font-size:12px;color:#b6beca">10.0.3.2</span></td>
+<td>Output B, direct cable to server B</td>
+<td>1 Gbps</td>
+<td>0 Mbps</td>
+<td>54 Mbps</td>
+<td><span style="padding:3px 10px;border-radius:999px;background:#2a1f45;color:#d8c8ff;font-size:12px;white-space:nowrap">Output only</span></td>
+</tr>
+</tbody>
+</table>
+</div>
+</section>
+
+<section class="card">
+<h2>Keep streams and IGMP out of your main network</h2>
+<div style="display:flex;flex-direction:column;gap:0">
+<sc-for list="{{rules}}" as="r" hint-placeholder-count="4">
+<div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:16px;padding:14px 0;border-top:1px solid #232b37">
+<div style="flex:1 1 360px;min-width:0">
+<div style="color:#fff;font-weight:500">{{r.title}}</div>
+<div style="font-size:12px;color:#98a2b3">{{r.desc}}</div>
+</div>
+<button type="button" aria-pressed="{{r.on}}" onClick="{{r.toggle}}" style="min-height:44px;min-width:72px;padding:0 14px;border-radius:8px;font:inherit;font-size:13px;cursor:pointer;{{r.style}}">{{r.label}}</button>
+</div>
+</sc-for>
+</div>
+</section>
+
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":1000}}'>
+class Component extends DCLogic {
+constructor(props) {
+  super(props);
+  this.state = { r1: true, r2: true, r3: true, r4: true };
+}
+renderVals() {
+  const s = this.state;
+  const SEL = 'background:#12341f;border:1px solid #4ade80;color:#e6fff0';
+  const UNS = 'background:#0e1116;border:1px solid #2f3846;color:#d3d9e2';
+  const DEFS = [
+    { id: 'r1', title: 'Block multicast and IGMP on the main network card', desc: 'Nothing from the streams or from IGMP can leave or enter through eth0, so your office or customer network stays clean.' },
+    { id: 'r2', title: 'Never pass multicast from one card to another', desc: 'The server only reads on the input card and writes on the output card you pick. It does not act as a router.' },
+    { id: 'r3', title: 'TTL 1 on every output', desc: 'Output packets die at the first router, so they cannot travel further than the cable they are sent on.' },
+    { id: 'r4', title: 'Tie each stream to its card', desc: 'Every input and output is bound to one card by name, so a stream can never use the wrong one.' }
+  ];
+  const rules = DEFS.map((d) => ({
+    title: d.title,
+    desc: d.desc,
+    on: !!s[d.id],
+    label: s[d.id] ? 'On' : 'Off',
+    style: s[d.id] ? SEL : UNS,
+    toggle: () => this.setState({ [d.id]: !s[d.id] })
+  }));
+  return { rules };
+}
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,418 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Add stream</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Space+Grotesk:wght@500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#0e1116}
+a{color:#7cc4ff}a:hover{color:#b3dcff}
+.card{box-sizing:border-box;padding:20px;background:#151a22;border:1px solid #232b37;border-radius:12px;display:flex;flex-direction:column;gap:16px}
+.card h2{margin:0;font-size:16px;font-weight:600;color:#fff}
+.row{display:flex;flex-wrap:wrap;gap:16px}
+.fld{flex:1 1 240px;min-width:0;display:flex;flex-direction:column;gap:6px;font-size:12px;color:#b6beca}
+.in{box-sizing:border-box;width:100%;min-height:44px;padding:0 12px;border-radius:8px;border:1px solid #2f3846;background:#0e1116;color:#e6eaf0;font:inherit;font-size:14px}
+.chips{display:flex;flex-wrap:wrap;gap:8px}
+.chip{min-height:44px;padding:0 14px;border-radius:8px;font:inherit;font-size:14px;cursor:pointer}
+.hint{font-size:12px;color:#98a2b3}
+</style>
+</helmet>
+<div style="min-height:100vh;background:#0e1116;color:#e6eaf0;font-family:Inter,system-ui,sans-serif;font-size:14px;line-height:1.5">
+
+<header style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;padding:14px 32px;background:#0b0e13;border-bottom:1px solid #1d2430">
+<div style="display:flex;align-items:center;gap:10px">
+<svg width="28" height="28" viewBox="0 0 28 28" fill="none" aria-hidden="true"><rect x="1" y="1" width="26" height="26" rx="7" fill="#4ade80"/><path d="M8 19V13M14 19V9M20 19V15" stroke="#06210f" stroke-width="2.4" stroke-linecap="round"/></svg>
+<span style="font-family:'Space Grotesk',Inter,sans-serif;font-weight:600;font-size:17px;color:#fff">Transcode Panel</span>
+<span style="color:#98a2b3;margin-left:8px">Streams / New stream</span>
+</div>
+<a href="Main.dc.html" style="display:inline-flex;align-items:center;min-height:44px;padding:0 4px">Back to dashboard</a>
+</header>
+
+<div style="box-sizing:border-box;padding:28px 32px;display:flex;flex-direction:column;gap:24px">
+
+<div>
+<h1 style="margin:0;font-family:'Space Grotesk',Inter,sans-serif;font-size:28px;font-weight:600;color:#fff">New stream</h1>
+<div style="color:#98a2b3;font-size:13px">Pick what should happen to this channel. The steps and the FFmpeg command on the right change as you choose.</div>
+</div>
+
+<div style="display:flex;flex-wrap:wrap;gap:24px;align-items:flex-start">
+
+<div style="flex:999 1 560px;min-width:0;display:flex;flex-direction:column;gap:24px">
+
+<section class="card">
+<h2>Channel</h2>
+<div class="row">
+<label class="fld">Channel name<input class="in" type="text" value="Sports 1 HD"></label>
+<label class="fld">Category
+<select class="in"><option>Sports</option><option>News</option><option>Movies</option><option>Kids</option><option>Music</option></select>
+</label>
+</div>
+</section>
+
+<section class="card">
+<h2>Input</h2>
+<div class="row">
+<label class="fld" style="flex:2 1 420px">Source address. Paste anything, the panel finds out the type.<input class="in" type="text" placeholder="udp://239.10.1.5:5000" onInput="{{onUrl}}"></label>
+<div class="fld" style="flex:1 1 200px">
+<span>Detected type</span>
+<div style="min-height:44px;display:flex;align-items:center"><span style="padding:6px 12px;border-radius:999px;font-size:13px;{{detectStyle}}">{{detected}}</span></div>
+</div>
+</div>
+<div class="row">
+<label class="fld">Backup source (optional)<input class="in" type="text" placeholder="Used if the main source stops"></label>
+<div class="fld">
+<span>Check what is inside</span>
+<div style="display:flex;flex-wrap:wrap;align-items:center;gap:12px">
+<button type="button" class="chip" style="margin:0;background:#151a22;border:1px solid #2f3846;color:#e6eaf0">Scan input</button>
+<a href="SplitInput.dc.html" style="display:inline-flex;align-items:center;min-height:44px">Many channels in one stream? Split them</a>
+</div>
+</div>
+</div>
+<div class="fld">
+<span>Inputs the panel can take</span>
+<div class="chips">
+<span style="padding:5px 12px;border-radius:999px;background:#1b222c;font-size:12px;color:#d3d9e2">UDP</span>
+<span style="padding:5px 12px;border-radius:999px;background:#1b222c;font-size:12px;color:#d3d9e2">UDP multicast</span>
+<span style="padding:5px 12px;border-radius:999px;background:#1b222c;font-size:12px;color:#d3d9e2">RTP</span>
+<span style="padding:5px 12px;border-radius:999px;background:#1b222c;font-size:12px;color:#d3d9e2">TCP</span>
+<span style="padding:5px 12px;border-radius:999px;background:#1b222c;font-size:12px;color:#d3d9e2">HTTP and HTTPS</span>
+<span style="padding:5px 12px;border-radius:999px;background:#1b222c;font-size:12px;color:#d3d9e2">HLS (M3U8)</span>
+<span style="padding:5px 12px;border-radius:999px;background:#1b222c;font-size:12px;color:#d3d9e2">DASH (MPD)</span>
+<span style="padding:5px 12px;border-radius:999px;background:#1b222c;font-size:12px;color:#d3d9e2">RTMP and RTMPS</span>
+<span style="padding:5px 12px;border-radius:999px;background:#1b222c;font-size:12px;color:#d3d9e2">SRT</span>
+<span style="padding:5px 12px;border-radius:999px;background:#1b222c;font-size:12px;color:#d3d9e2">RTSP</span>
+<span style="padding:5px 12px;border-radius:999px;background:#1b222c;font-size:12px;color:#d3d9e2">RIST</span>
+<span style="padding:5px 12px;border-radius:999px;background:#1b222c;font-size:12px;color:#d3d9e2">File on server</span>
+<span style="padding:5px 12px;border-radius:999px;background:#1b222c;font-size:12px;color:#d3d9e2">Capture card (SDI, HDMI)</span>
+</div>
+</div>
+</section>
+
+<section class="card">
+<h2>What should the panel do with it?</h2>
+<div class="row" style="gap:12px">
+<sc-for list="{{modeOpts}}" as="m" hint-placeholder-count="4">
+<button type="button" aria-pressed="{{m.pressed}}" onClick="{{m.pick}}" style="flex:1 1 210px;box-sizing:border-box;text-align:left;padding:16px;border-radius:10px;color:#e6eaf0;font:inherit;cursor:pointer;display:flex;flex-direction:column;gap:6px;{{m.style}}">
+<span style="font-weight:600;font-size:15px;color:#fff">{{m.title}}</span>
+<span style="font-size:12px;color:#b6beca">{{m.desc}}</span>
+<span style="font-size:12px;color:#86efac">{{m.use}}</span>
+</button>
+</sc-for>
+</div>
+</section>
+
+<sc-if value="{{showVideo}}" hint-placeholder-val="{{ true }}">
+<section class="card">
+<h2>Video and GPU</h2>
+<div class="row">
+<div class="fld">
+<span>Video codec</span>
+<div class="chips">
+<sc-for list="{{codecOpts}}" as="o" hint-placeholder-count="2">
+<button type="button" class="chip" aria-pressed="{{o.pressed}}" onClick="{{o.pick}}" style="margin:0;{{o.style}}">{{o.label}}</button>
+</sc-for>
+</div>
+</div>
+<div class="fld">
+<span>Variants (one output each)</span>
+<div class="chips">
+<sc-for list="{{variantOpts}}" as="o" hint-placeholder-count="4">
+<button type="button" class="chip" aria-pressed="{{o.pressed}}" onClick="{{o.pick}}" style="margin:0;{{o.style}}">{{o.label}}</button>
+</sc-for>
+</div>
+</div>
+</div>
+<div class="row">
+<div class="fld">
+<span>Which card encodes this channel?</span>
+<div class="chips">
+<sc-for list="{{gpuOpts}}" as="o" hint-placeholder-count="3">
+<button type="button" class="chip" aria-pressed="{{o.pressed}}" onClick="{{o.pick}}" style="margin:0;{{o.style}}">{{o.label}}</button>
+</sc-for>
+</div>
+<span class="hint">Auto picks the card with the lower encoder load.</span>
+</div>
+<label class="fld">Speed profile
+<select class="in"><option>Low latency (recommended)</option><option>Balanced</option><option>Best quality</option></select>
+</label>
+</div>
+</section>
+</sc-if>
+
+<sc-if value="{{showAudio}}" hint-placeholder-val="{{ true }}">
+<section class="card">
+<h2>Audio</h2>
+<div class="row">
+<div class="fld">
+<span>Audio codec</span>
+<div class="chips">
+<sc-for list="{{audioOpts}}" as="o" hint-placeholder-count="3">
+<button type="button" class="chip" aria-pressed="{{o.pressed}}" onClick="{{o.pick}}" style="margin:0;{{o.style}}">{{o.label}}</button>
+</sc-for>
+</div>
+</div>
+<label class="fld">Audio bitrate
+<select class="in"><option>96 kbps</option><option selected>128 kbps</option><option>192 kbps</option></select>
+</label>
+<label class="fld">Channels
+<select class="in"><option>Stereo</option><option>Keep source</option></select>
+</label>
+<label class="fld">Audio track
+<select class="in"><option>Track 1 (default)</option><option>Track 2</option></select>
+</label>
+</div>
+<sc-if value="{{audioOnly}}" hint-placeholder-val="{{ false }}">
+<div class="hint">Only the audio is re-encoded. This does not use the GPU and takes very little CPU.</div>
+</sc-if>
+</section>
+</sc-if>
+
+<sc-if value="{{showLogo}}" hint-placeholder-val="{{ true }}">
+<section class="card">
+<h2>Logo</h2>
+<div class="row">
+<div class="fld">
+<span>Logo file</span>
+<div data-picture-slot="contain" style="width:100%;max-width:260px;aspect-ratio:16 / 9;box-sizing:border-box;border:1px dashed #3a4454;border-radius:8px;background:#0e1116;display:flex;align-items:center;justify-content:center;color:#98a2b3;font-size:12px">Drop a transparent PNG here</div>
+</div>
+<div class="fld">
+<span>Position</span>
+<div class="chips">
+<sc-for list="{{posOpts}}" as="o" hint-placeholder-count="4">
+<button type="button" class="chip" aria-pressed="{{o.pressed}}" onClick="{{o.pick}}" style="margin:0;{{o.style}}">{{o.label}}</button>
+</sc-for>
+</div>
+</div>
+<div class="fld">
+<label for="logo-size">Size (percent of video width)</label>
+<input id="logo-size" type="range" min="5" max="30" value="12" style="width:100%;min-height:44px">
+<label for="logo-opacity">Opacity</label>
+<input id="logo-opacity" type="range" min="20" max="100" value="90" style="width:100%;min-height:44px">
+</div>
+</div>
+</section>
+</sc-if>
+
+<section class="card">
+<h2>Where does it go?</h2>
+<div class="row">
+<label class="fld">Output server
+<select class="in"><option>edge-01</option><option>edge-02</option><option>edge-03 (standby)</option></select>
+</label>
+<div class="fld">
+<span>Output format</span>
+<div class="chips">
+<sc-for list="{{outOpts}}" as="o" hint-placeholder-count="3">
+<button type="button" class="chip" aria-pressed="{{o.pressed}}" onClick="{{o.pick}}" style="margin:0;{{o.style}}">{{o.label}}</button>
+</sc-for>
+</div>
+</div>
+</div>
+</section>
+
+<div style="display:flex;flex-wrap:wrap;gap:12px;justify-content:flex-end">
+<a href="Main.dc.html" style="display:inline-flex;align-items:center;min-height:44px;padding:0 18px;border-radius:10px;border:1px solid #2f3846;color:#e6eaf0;text-decoration:none;box-sizing:border-box">Cancel</a>
+<button type="button" style="min-height:44px;padding:0 18px;border-radius:10px;border:1px solid #2f3846;background:#151a22;color:#e6eaf0;font:inherit;font-weight:500;cursor:pointer">Save</button>
+<button type="button" style="min-height:44px;padding:0 22px;border-radius:10px;border:0;background:#4ade80;color:#06210f;font:inherit;font-weight:600;cursor:pointer">Save and start</button>
+</div>
+
+</div>
+
+<aside style="flex:1 1 340px;min-width:0;display:flex;flex-direction:column;gap:24px">
+<section class="card">
+<h2>What will happen</h2>
+<ol style="list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:10px">
+<sc-for list="{{steps}}" as="st" hint-placeholder-count="6">
+<li style="display:flex;align-items:center;gap:12px">
+<span style="flex:0 0 26px;height:26px;border-radius:999px;background:#1b222c;color:#e6eaf0;font-size:12px;display:flex;align-items:center;justify-content:center">{{st.n}}</span>
+<span style="flex:1 1 auto;color:#e6eaf0">{{st.label}}</span>
+<sc-if value="{{st.gpu}}" hint-placeholder-val="{{ false }}">
+<span style="padding:2px 8px;border-radius:999px;background:#12341f;color:#86efac;font-size:12px">GPU</span>
+</sc-if>
+</li>
+</sc-for>
+</ol>
+</section>
+<section class="card">
+<h2>Example FFmpeg command</h2>
+<pre style="margin:0;padding:14px;border-radius:8px;background:#0b0e13;border:1px solid #232b37;color:#c9d1dc;font-family:'JetBrains Mono',monospace;font-size:12px;line-height:1.6;white-space:pre-wrap;word-break:break-all">{{command}}</pre>
+<div class="hint">{{variantNote}}</div>
+<div class="hint">This is only a preview. The panel builds the real command as a list of arguments, never as a text line passed to a shell, so a bad channel name or URL cannot run other commands.</div>
+</section>
+</aside>
+
+</div>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":1960}}'>
+class Component extends DCLogic {
+constructor(props) {
+  super(props);
+  this.state = {
+    mode: 'logo',
+    url: '',
+    gpu: 'auto',
+    codec: 'h264',
+    vars: { p1080: true, p720: true, p480: false, p360: false },
+    audio: 'aac',
+    pos: 'tr',
+    out: 'ts'
+  };
+}
+renderVals() {
+  const s = this.state;
+  const SEL = 'background:#12341f;border:1px solid #4ade80;color:#e6fff0';
+  const UNS = 'background:#0e1116;border:1px solid #2f3846;color:#d3d9e2';
+  const CSEL = 'background:#12281c;border:1px solid #4ade80';
+  const CUNS = 'background:#0e1116;border:1px solid #2a323f';
+  const pick = (list, key) => list.map((o) => ({
+    label: o.label,
+    pressed: o.id === s[key],
+    style: o.id === s[key] ? SEL : UNS,
+    pick: () => this.setState({ [key]: o.id })
+  }));
+
+  const TONES = {
+    ok: 'background:#12341f;color:#86efac',
+    warn: 'background:#3a2d0c;color:#fcd34d',
+    bad: 'background:#3a1414;color:#fca5a5',
+    idle: 'background:#242b36;color:#c9d1dc'
+  };
+  const detect = (u) => {
+    if (!u) return ['Waiting for an address', 'idle'];
+    const l = u.toLowerCase();
+    if (/^udp:\/\/@?(22[4-9]|23\d)\./.test(l)) return ['UDP multicast', 'ok'];
+    if (l.indexOf('udp://') === 0) return ['UDP', 'ok'];
+    if (l.indexOf('rtp://') === 0) return ['RTP', 'ok'];
+    if (l.indexOf('rtmps://') === 0) return ['RTMPS', 'ok'];
+    if (l.indexOf('rtmp://') === 0) return ['RTMP', 'ok'];
+    if (l.indexOf('srt://') === 0) return ['SRT', 'ok'];
+    if (l.indexOf('rtsp://') === 0) return ['RTSP', 'ok'];
+    if (l.indexOf('rist://') === 0) return ['RIST', 'ok'];
+    if (l.indexOf('tcp://') === 0) return ['TCP', 'ok'];
+    if (/\.m3u8(\?|$)/.test(l)) return ['HLS (M3U8)', 'ok'];
+    if (/\.mpd(\?|$)/.test(l)) return ['DASH (MPD)', 'ok'];
+    if (/^https?:\/\//.test(l)) {
+      if (/\.ts(\?|$)/.test(l)) return ['HTTP MPEG-TS', 'ok'];
+      return ['HTTP, scan will check it', 'warn'];
+    }
+    if (l.charAt(0) === '/') return ['File on server', 'ok'];
+    return ['Not recognised', 'bad'];
+  };
+  const MODES = [
+    { id: 'copy', title: 'Copy to copy', desc: 'Video and audio go out exactly as they come in.', use: 'No GPU, almost no CPU' },
+    { id: 'audio', title: 'Video copy, audio change', desc: 'Video stays untouched. Only the audio is re-encoded.', use: 'No GPU, very low CPU' },
+    { id: 'gpu', title: 'Full GPU transcode', desc: 'Change resolution and bitrate, and make several variants.', use: 'Uses the encoder of the chosen card' },
+    { id: 'logo', title: 'GPU transcode with logo', desc: 'Everything above, and a logo is placed on the video.', use: 'Uses the encoder, logo added on the GPU' }
+  ];
+  const VARS = [
+    { id: 'p1080', label: '1080p', wh: '1920:1080', br: '6000k' },
+    { id: 'p720', label: '720p', wh: '1280:720', br: '3000k' },
+    { id: 'p480', label: '480p', wh: '854:480', br: '1200k' },
+    { id: 'p360', label: '360p', wh: '640:360', br: '700k' }
+  ];
+  const GPUS = [
+    { id: 'auto', label: 'Auto' },
+    { id: '1080', label: 'GTX 1080 Ti' },
+    { id: '3060', label: 'RTX 3060' }
+  ];
+  const CODECS = [{ id: 'h264', label: 'H.264' }, { id: 'hevc', label: 'HEVC' }];
+  const AUDIOS = [{ id: 'aac', label: 'AAC' }, { id: 'ac3', label: 'AC3' }, { id: 'mp3', label: 'MP3' }];
+  const POS = [
+    { id: 'tr', label: 'Top right', xy: 'x=main_w-overlay_w-24:y=24' },
+    { id: 'tl', label: 'Top left', xy: 'x=24:y=24' },
+    { id: 'br', label: 'Bottom right', xy: 'x=main_w-overlay_w-24:y=main_h-overlay_h-24' },
+    { id: 'bl', label: 'Bottom left', xy: 'x=24:y=main_h-overlay_h-24' }
+  ];
+  const OUTS = [
+    { id: 'ts', label: 'MPEG-TS', flags: '-f mpegts', target: 'udp://edge-01:5100' },
+    { id: 'srt', label: 'SRT', flags: '-f mpegts', target: 'srt://edge-01:9000' },
+    { id: 'hls', label: 'HLS', flags: '-f hls -hls_time 2 -hls_list_size 6', target: '/var/hls/sports1/index.m3u8' }
+  ];
+
+  const modeOpts = MODES.map((m) => ({
+    title: m.title, desc: m.desc, use: m.use,
+    pressed: m.id === s.mode,
+    style: m.id === s.mode ? CSEL : CUNS,
+    pick: () => this.setState({ mode: m.id })
+  }));
+  const variantOpts = VARS.map((v) => ({
+    label: v.label,
+    pressed: !!s.vars[v.id],
+    style: s.vars[v.id] ? SEL : UNS,
+    pick: () => this.setState({ vars: Object.assign({}, s.vars, { [v.id]: !s.vars[v.id] }) })
+  }));
+  const gpuOpts = pick(GPUS, 'gpu');
+  const codecOpts = pick(CODECS, 'codec');
+  const audioOpts = pick(AUDIOS, 'audio');
+  const posOpts = pick(POS, 'pos');
+  const outOpts = pick(OUTS, 'out');
+
+  const mode = s.mode;
+  const showVideo = mode === 'gpu' || mode === 'logo';
+  const showAudio = mode !== 'copy';
+  const showLogo = mode === 'logo';
+  const audioOnly = mode === 'audio';
+
+  const stepDefs = {
+    copy: [['Read the input', false], ['Copy video as it is', false], ['Copy audio as it is', false], ['Send to the output server', false]],
+    audio: [['Read the input', false], ['Copy video as it is', false], ['Re-encode the audio', false], ['Send to the output server', false]],
+    gpu: [['Read the input', false], ['Decode video', true], ['Scale to each variant', true], ['Encode video', true], ['Re-encode the audio', false], ['Send to the output server', false]],
+    logo: [['Read the input', false], ['Decode video', true], ['Scale to each variant', true], ['Add the logo', true], ['Encode video', true], ['Re-encode the audio', false], ['Send to the output server', false]]
+  };
+  const steps = stepDefs[mode].map((d, i) => ({ n: String(i + 1), label: d[0], gpu: d[1] }));
+
+  const input = (s.url || '').trim() || 'udp://239.10.1.5:5000';
+  const det = detect((s.url || '').trim());
+  const out = OUTS.filter((o) => o.id === s.out)[0];
+  const sel = VARS.filter((v) => s.vars[v.id]);
+  const top = sel[0] || VARS[1];
+  const idx = s.gpu === '3060' ? '1' : '0';
+  const acodec = s.audio === 'mp3' ? 'libmp3lame' : s.audio;
+  const enc = s.codec === 'hevc' ? 'hevc_nvenc' : 'h264_nvenc';
+  const pos = POS.filter((p) => p.id === s.pos)[0].xy;
+  const outLine = out.flags + ' ' + out.target;
+  let lines;
+  if (mode === 'copy') {
+    lines = ['ffmpeg -i ' + input, '-c copy', outLine];
+  } else if (mode === 'audio') {
+    lines = ['ffmpeg -i ' + input, '-c:v copy', '-c:a ' + acodec + ' -b:a 128k', outLine];
+  } else {
+    lines = ['ffmpeg -hwaccel cuda -hwaccel_output_format cuda -hwaccel_device ' + idx, '-i ' + input];
+    if (mode === 'logo') {
+      lines.push('-i logo.png');
+      lines.push('-filter_complex "[0:v]scale_cuda=' + top.wh + '[bg];[1:v]format=yuva420p,hwupload_cuda[lg];[bg][lg]overlay_cuda=' + pos + '"');
+    } else {
+      lines.push('-vf scale_cuda=' + top.wh);
+    }
+    lines.push('-c:v ' + enc + ' -gpu ' + idx + ' -preset p3 -tune ll -bf 0 -b:v ' + top.br);
+    lines.push('-c:a ' + acodec + ' -b:a 128k');
+    lines.push(outLine);
+  }
+  const command = lines.join(' \\\n  ');
+  const extra = sel.length - 1;
+  let variantNote = 'The card number can differ on your server.';
+  if (showVideo && extra > 0) {
+    variantNote = 'Shown for ' + top.label + '. ' + extra + (extra === 1 ? ' more output is' : ' more outputs are') + ' added for the other variants. The card number can differ on your server.';
+  }
+
+  return {
+    modeOpts, variantOpts, gpuOpts, codecOpts, audioOpts, posOpts, outOpts,
+    showVideo, showAudio, showLogo, audioOnly,
+    steps, command, variantNote,
+    onUrl: (e) => this.setState({ url: e.target.value }),
+    detected: det[0],
+    detectStyle: TONES[det[1]]
+  };
+}
+}
+</script>
+</body>
+</html>

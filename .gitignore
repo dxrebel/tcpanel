@@ -1,0 +1,4 @@
+# built binaries go to GitHub Releases, not into git
+deploy/tcpanel-agent
+dist/
+*.zip

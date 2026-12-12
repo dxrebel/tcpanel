@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Profiles</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Space+Grotesk:wght@500;600&display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#0e1116}
+a{color:#7cc4ff}a:hover{color:#b3dcff}
+.card{box-sizing:border-box;padding:20px;background:#151a22;border:1px solid #232b37;border-radius:12px;display:flex;flex-direction:column;gap:16px}
+.card h2{margin:0;font-size:16px;font-weight:600;color:#fff}
+.t{width:100%;min-width:760px;border-collapse:separate;border-spacing:0;overflow:clip;border:1px solid #232b37;border-radius:8px}
+.t th{padding:12px 16px;text-align:left;font-size:12px;font-weight:500;color:#98a2b3;background:#121820;border-bottom:1px solid #232b37}
+.t td{padding:12px 16px;border-bottom:1px solid #1d2430;vertical-align:middle}
+.t tbody tr:last-child td{border-bottom:0}
+.t tbody tr:last-child th{border-bottom:0}
+</style>
+</helmet>
+<div style="min-height:100vh;background:#0e1116;color:#e6eaf0;font-family:Inter,system-ui,sans-serif;font-size:14px;line-height:1.5">
+
+<header style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;padding:14px 32px;background:#0b0e13;border-bottom:1px solid #1d2430">
+<div style="display:flex;align-items:center;gap:10px">
+<svg width="28" height="28" viewBox="0 0 28 28" fill="none" aria-hidden="true"><rect x="1" y="1" width="26" height="26" rx="7" fill="#4ade80"/><path d="M8 19V13M14 19V9M20 19V15" stroke="#06210f" stroke-width="2.4" stroke-linecap="round"/></svg>
+<span style="font-family:'Space Grotesk',Inter,sans-serif;font-weight:600;font-size:17px;color:#fff">Transcode Panel</span>
+<span style="color:#98a2b3;margin-left:8px">Profiles, logos and audio</span>
+</div>
+<a href="Main.dc.html" style="display:inline-flex;align-items:center;min-height:44px;padding:0 4px">Back to dashboard</a>
+</header>
+
+<div style="box-sizing:border-box;padding:28px 32px;display:flex;flex-direction:column;gap:24px">
+
+<div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:16px">
+<div>
+<h1 style="margin:0;font-family:'Space Grotesk',Inter,sans-serif;font-size:28px;font-weight:600;color:#fff">Profiles, logos and audio</h1>
+<div style="color:#98a2b3;font-size:13px">Make a setup once, then pick it on any channel. Sample data.</div>
+</div>
+<button type="button" style="min-height:44px;padding:0 20px;border-radius:10px;border:0;background:#4ade80;color:#06210f;font:inherit;font-weight:600;cursor:pointer">Add profile</button>
+</div>
+
+<section class="card">
+<h2>Video profiles (variants)</h2>
+<div style="overflow-x:auto">
+<table class="t">
+<thead>
+<tr>
+<th scope="col" style="width:20%">Profile</th>
+<th scope="col" style="width:32%">Variants</th>
+<th scope="col" style="width:12%">Codec</th>
+<th scope="col" style="width:18%">Audio</th>
+<th scope="col" style="width:18%">Used by</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<th scope="row" style="padding:12px 16px;text-align:left;font-weight:500;color:#fff;background:transparent;border-bottom:1px solid #1d2430;font-size:14px">Sports ladder</th>
+<td>1080p 6.0 Mbps, 720p 3.0 Mbps, 480p 1.2 Mbps</td>
+<td>H.264</td>
+<td>AAC 128k stereo</td>
+<td>6 channels</td>
+</tr>
+<tr>
+<th scope="row" style="padding:12px 16px;text-align:left;font-weight:500;color:#fff;background:transparent;border-bottom:1px solid #1d2430;font-size:14px">Kids and mobile</th>
+<td>720p 2.0 Mbps, 480p 0.9 Mbps</td>
+<td>H.264</td>
+<td>AAC 96k stereo</td>
+<td>4 channels</td>
+</tr>
+<tr>
+<th scope="row" style="padding:12px 16px;text-align:left;font-weight:500;color:#fff;background:transparent;border-bottom:1px solid #1d2430;font-size:14px">Low bandwidth</th>
+<td>480p 0.8 Mbps, 360p 0.5 Mbps</td>
+<td>H.264</td>
+<td>AAC 96k stereo</td>
+<td>3 channels</td>
+</tr>
+<tr>
+<th scope="row" style="padding:12px 16px;text-align:left;font-weight:500;color:#fff;background:transparent;border-bottom:1px solid #1d2430;font-size:14px">Premium HEVC</th>
+<td>1080p 4.0 Mbps, 720p 2.0 Mbps</td>
+<td>HEVC</td>
+<td>AAC 128k stereo</td>
+<td>2 channels</td>
+</tr>
+</tbody>
+</table>
+</div>
+</section>
+
+<section class="card">
+<h2>Logo library</h2>
+<div style="display:flex;flex-wrap:wrap;gap:16px">
+<div style="flex:1 1 260px;display:flex;flex-direction:column;gap:10px">
+<div data-picture-slot="contain" style="width:100%;aspect-ratio:16 / 9;box-sizing:border-box;border:1px dashed #3a4454;border-radius:8px;background:#0e1116;display:flex;align-items:center;justify-content:center;color:#98a2b3;font-size:12px">Logo A</div>
+<div style="display:flex;justify-content:space-between;gap:8px"><span style="color:#fff;font-weight:500">Logo A, main brand</span><span style="color:#98a2b3;font-size:12px">Used by 9 channels</span></div>
+</div>
+<div style="flex:1 1 260px;display:flex;flex-direction:column;gap:10px">
+<div data-picture-slot="contain" style="width:100%;aspect-ratio:16 / 9;box-sizing:border-box;border:1px dashed #3a4454;border-radius:8px;background:#0e1116;display:flex;align-items:center;justify-content:center;color:#98a2b3;font-size:12px">Logo B</div>
+<div style="display:flex;justify-content:space-between;gap:8px"><span style="color:#fff;font-weight:500">Logo B, sports</span><span style="color:#98a2b3;font-size:12px">Used by 6 channels</span></div>
+</div>
+<div style="flex:1 1 260px;display:flex;flex-direction:column;gap:10px">
+<div data-picture-slot="contain" style="width:100%;aspect-ratio:16 / 9;box-sizing:border-box;border:1px dashed #3a4454;border-radius:8px;background:#0e1116;display:flex;align-items:center;justify-content:center;color:#98a2b3;font-size:12px">Add a new logo</div>
+<div style="display:flex;justify-content:space-between;gap:8px"><span style="color:#fff;font-weight:500">Upload a PNG</span><span style="color:#98a2b3;font-size:12px">Transparent background works best</span></div>
+</div>
+</div>
+</section>
+
+<section class="card">
+<h2>Audio presets</h2>
+<div style="overflow-x:auto">
+<table class="t">
+<thead>
+<tr>
+<th scope="col" style="width:26%">Preset</th>
+<th scope="col" style="width:16%">Codec</th>
+<th scope="col" style="width:16%">Bitrate</th>
+<th scope="col" style="width:20%">Channels</th>
+<th scope="col" style="width:22%">Used by</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<th scope="row" style="padding:12px 16px;text-align:left;font-weight:500;color:#fff;background:transparent;border-bottom:1px solid #1d2430;font-size:14px">Standard stereo</th>
+<td>AAC</td>
+<td>128 kbps</td>
+<td>Stereo</td>
+<td>14 channels</td>
+</tr>
+<tr>
+<th scope="row" style="padding:12px 16px;text-align:left;font-weight:500;color:#fff;background:transparent;border-bottom:1px solid #1d2430;font-size:14px">Mobile light</th>
+<td>AAC</td>
+<td>96 kbps</td>
+<td>Stereo</td>
+<td>7 channels</td>
+</tr>
+<tr>
+<th scope="row" style="padding:12px 16px;text-align:left;font-weight:500;color:#fff;background:transparent;border-bottom:1px solid #1d2430;font-size:14px">Movies surround</th>
+<td>AC3</td>
+<td>384 kbps</td>
+<td>Keep source</td>
+<td>3 channels</td>
+</tr>
+</tbody>
+</table>
+</div>
+</section>
+
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":1200}}'>
+class Component extends DCLogic {
+renderVals() {
+  return {};
+}
+}
+</script>
+</body>
+</html>

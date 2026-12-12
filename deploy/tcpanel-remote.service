@@ -1,0 +1,6 @@
+[Unit]
+Description=tcpanel updates and diagnostics (asked for by the panel)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/tcpanel-agent remote

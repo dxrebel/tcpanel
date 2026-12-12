@@ -1,0 +1,804 @@
+"use strict";
+// Transcode Panel. Plain JS, no build step. All text goes through textContent.
+let csrf = "", timer = null, CFG = null;
+const $ = (id) => document.getElementById(id);
+// replaceChildren that skips null / false (used for optional parts)
+const _rc = Element.prototype.replaceChildren;
+Element.prototype.replaceChildren = function (...k) { return _rc.apply(this, k.flat(9).filter((x) => x !== null && x !== undefined && x !== false)); };
+const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
+
+// ------------------------------------------------------------------ helpers
+async function api(path, opts = {}) {
+  opts.headers = Object.assign({}, opts.headers || {});
+  if (!(opts.body instanceof FormData)) opts.headers["Content-Type"] = "application/json";
+  if (opts.method && opts.method !== "GET") opts.headers["X-CSRF-Token"] = csrf;
+  const r = await fetch(path, opts);
+  if (r.status === 401 && path !== "/api/login") { showLogin(); throw new Error("Please log in again"); }
+  const text = await r.text();
+  if (!r.ok) throw new Error(text.trim() || r.statusText);
+  return text ? JSON.parse(text) : {};
+}
+const post = (p, body, method = "POST") => api(p, {method, body: body instanceof FormData ? body : JSON.stringify(body)});
+
+function h(tag, attrs, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v === null || v === undefined || v === false) continue;
+    if (k === "class") e.className = v;
+    else if (k.startsWith("on")) e.addEventListener(k.slice(2), v);
+    else if (k === "value") e.value = v;
+    else if (k === "checked") e.checked = !!v;
+    else e.setAttribute(k, v === true ? "" : v);
+  }
+  for (const k of kids.flat(9)) if (k !== null && k !== undefined && k !== false) e.append(k instanceof Node ? k : document.createTextNode(String(k)));
+  return e;
+}
+function toast(msg, bad = false) {
+  const t = $("toast"); t.textContent = msg; t.className = "toast" + (bad ? " bad" : "");
+  clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.add("hidden"), bad ? 7000 : 3000);
+}
+function dialog(title, body) {
+  $("dlgTitle").textContent = title; $("dlgBody").replaceChildren(body); $("dlg").showModal();
+}
+$("dlgClose").addEventListener("click", () => $("dlg").close());
+const mbps = (v) => (v >= 1000 ? (v / 1000).toFixed(1) + " Gbps" : (v || 0).toFixed(v < 10 ? 1 : 0) + " Mbps");
+const tm = (iso) => new Date(iso).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"});
+const gpuShort = (n) => (n || "").replace(/^NVIDIA\s+/, "").replace(/^GeForce\s+/, "");
+function gpuArch(n) {
+  if (/10[5-8]0/.test(n)) return "Pascal"; if (/16[56]0|20[6-8]0|TITAN RTX/.test(n)) return "Turing";
+  if (/30[5-9]0/.test(n)) return "Ampere"; if (/40[6-9]0/.test(n)) return "Ada"; if (/50[6-9]0/.test(n)) return "Blackwell"; return "NVIDIA";
+}
+function select(opts, value, onchange, attrs = {}) {
+  return h("select", Object.assign({onchange: (e) => onchange(e.target.value)}, attrs),
+    opts.map(([v, l]) => h("option", {value: v, selected: String(v) === String(value)}, l)));
+}
+function chips(opts, isOn, onclick) {
+  return h("div", {class: "chips"}, opts.map(([v, l]) => h("button", {type: "button", class: "chip" + (isOn(v) ? " on" : ""), onclick: () => onclick(v)}, l)));
+}
+function field(label, input, hint) { return h("label", {}, label, input, hint ? h("span", {class: "small mute"}, hint) : null); }
+function num(v, set, attrs = {}) { return h("input", Object.assign({type: "number", value: v ?? "", oninput: (e) => set(e.target.value === "" ? 0 : Number(e.target.value))}, attrs)); }
+function txt(v, set, attrs = {}) { return h("input", Object.assign({value: v ?? "", oninput: (e) => set(e.target.value)}, attrs)); }
+function toggle(on, set) { return h("button", {type: "button", class: "toggle" + (on ? " on" : ""), onclick: () => set(!on)}, on ? "On" : "Off"); }
+
+// ------------------------------------------------------------------ login / shell
+function showLogin() { clearInterval(timer); $("app").classList.add("hidden"); $("login").classList.remove("hidden"); }
+function showApp(user) { $("whoami").textContent = user || "admin"; $("login").classList.add("hidden"); $("app").classList.remove("hidden"); route(); }
+$("loginForm").addEventListener("submit", async (e) => {
+  e.preventDefault(); $("loginErr").textContent = "";
+  try { const r = await post("/api/login", {username: $("lu").value, password: $("lp").value}); csrf = r.csrf; $("lp").value = ""; showApp(r.user); }
+  catch (err) { $("loginErr").textContent = err.message; }
+});
+$("logout").addEventListener("click", async () => { try { await post("/api/logout", {}); } catch {} showLogin(); });
+$("menuBtn").addEventListener("click", () => document.querySelector(".side").classList.toggle("open"));
+window.addEventListener("hashchange", route);
+
+async function loadCfg() { CFG = await api("/api/config"); return CFG; }
+
+function route() {
+  clearInterval(timer);
+  document.querySelector(".side").classList.remove("open");
+  const raw = (location.hash || "#/dashboard").slice(2);
+  const [path, query] = raw.split("?");
+  const parts = path.split("/");
+  const params = new URLSearchParams(query || "");
+  const r = parts[0] || "dashboard";
+  document.querySelectorAll("#nav a").forEach((a) => a.classList.toggle("on", a.dataset.r === r && !(r === "stream" && parts[1] !== "new")));
+  const v = $("view"); v.replaceChildren(h("div", {class: "empty"}, "Loading..."));
+  const pages = {dashboard: () => pageDashboard(false), streams: () => pageDashboard(true), stream: () => pageEditor(parts[1]),
+    profiles: pageProfiles, profile: () => pageProfileEditor(parts[1]), split: () => pageSplit(params), network: pageNetwork, logs: () => pageLogs(params), settings: pageSettings, updates: pageUpdates};
+  (pages[r] || pages.dashboard)().catch((e) => v.replaceChildren(h("div", {class: "errbox"}, e.message)));
+}
+
+// ------------------------------------------------------------------ labels
+const MODES = {copy: ["Copy", ""], audio: ["Video copy + audio", "blue"], transcode: ["GPU transcode", "green"], transcode_logo: ["GPU + logo", "purple"]};
+function effective(s) {
+  const p = s.custom || (CFG.profiles || []).find((x) => x.id === s.profile_id) || {};
+  return Object.assign({}, p, {mode: s.mode || p.mode || "copy", overlay: s.overlay || p.overlay});
+}
+function outputSummary(s) {
+  const p = effective(s);
+  if (p.mode === "copy") return "Source, as is";
+  if (p.mode === "audio") return "Source video, " + ((p.audio || [])[0]?.codec || "aac").replace("libmp3lame", "mp3").toUpperCase();
+  return (p.video || []).map((v) => (v.height ? v.height + "p" : "source")).join(", ");
+}
+function stateInfo(st) {
+  return {running: ["Live", "live"], restarting: ["Restarting", "warn"], error: ["Error", "bad"], starting: ["Starting", "warn"], stopped: ["Stopped", ""]}[st] || [st, ""];
+}
+
+// ------------------------------------------------------------------ dashboard + streams
+async function pageDashboard(full) {
+  await loadCfg();
+  let filter = "all", search = "";
+  const v = $("view");
+  const statsBox = h("div", {class: "row"}), gpuBox = h("div", {class: "row"}), tbody = h("tbody"), filtersBox = h("div", {class: "filters"});
+  const outBox = h("div", {class: "list"}), evBox = h("div", {class: "events"}), sub = h("div", {class: "mute small"}), banner = h("div");
+  const open = pageDashboard.open || (pageDashboard.open = new Set());
+  v.replaceChildren(
+    h("div", {class: "head"}, h("div", {}, h("h1", {}, full ? "Streams" : "Dashboard"), sub),
+      h("div", {class: "actions"},
+        h("button", {class: "btn", onclick: async () => { if (confirm("Restart every running channel?")) { await post("/api/restart-all", {}); toast("Restarting all channels"); } }}, "Restart all"),
+        h("a", {class: "btn primary", href: "#/stream/new"}, "Add stream"))),
+    banner, full ? null : statsBox, full ? null : gpuBox,
+    h("section", {class: "card cardtable"},
+      h("div", {class: "thead"}, h("div", {class: "row", style: "align-items:center;gap:14px"}, h("h2", {}, "Streams"), filtersBox),
+        h("input", {placeholder: "Search channels", style: "max-width:260px", oninput: (e) => { search = e.target.value.toLowerCase(); draw(); }})),
+      h("div", {class: "tablewrap"}, h("table", {class: "t", style: "min-width:1250px"},
+        h("thead", {}, h("tr", {}, ["", "Channel", "Input", "Mode", "GPU", "Output", "CPU", "Bitrate", "Uptime", "Speed", "Status", "Action"].map((x) => h("th", {}, x)))), tbody))),
+    full ? null : h("div", {class: "row"},
+      h("section", {class: "card", style: "flex:1 1 420px"}, h("h2", {}, "Output cards"), outBox),
+      h("section", {class: "card", style: "flex:1 1 420px"}, h("h2", {}, "Recent events"), evBox)));
+  let D = null;
+  function draw() {
+    if (!D) return;
+    const byId = Object.fromEntries((CFG.streams || []).map((s) => [s.id, s]));
+    const rows = D.streams.map((st) => ({st, s: byId[st.id] || {}}));
+    const cnt = {all: rows.length, live: rows.filter((r) => r.st.state === "running").length,
+      warn: rows.filter((r) => ["restarting", "error", "starting"].includes(r.st.state)).length, stopped: rows.filter((r) => r.st.state === "stopped").length};
+    filtersBox.replaceChildren(...[["all", "All", ""], ["live", "Live", "g"], ["warn", "Warning", "y"], ["stopped", "Stopped", ""]].map(([k, l, c]) =>
+      h("button", {class: (filter === k ? "on " : "") + c, onclick: () => { filter = k; draw(); }}, `${l} ${cnt[k]}`)));
+    const shown = rows.filter(({st, s}) => (filter === "all" || (filter === "live" && st.state === "running") || (filter === "stopped" && st.state === "stopped") ||
+      (filter === "warn" && ["restarting", "error", "starting"].includes(st.state))) && (!search || (s.name + " " + (s.category || "") + " " + (s.sources || []).join(" ")).toLowerCase().includes(search)));
+    tbody.replaceChildren(...(shown.length ? shown.flatMap(({st, s}) => {
+      const p = effective(s); const [ml, mc] = MODES[p.mode] || [p.mode, ""]; const [sl, sc] = stateInfo(st.state);
+      const g = (D.gpus || []).find((x) => x.index === st.gpu);
+      const noGpu = ["copy", "audio"].includes(p.mode);
+      const gpuTxt = st.state === "stopped" ? (noGpu ? "None" : "-") : (st.gpu < 0 ? (noGpu ? "None" : "CPU") : gpuShort(g ? g.name : "GPU " + st.gpu));
+      const run = st.state === "running";
+      const isOpen = open.has(st.id);
+      const tr = h("tr", {class: "clickrow" + (isOpen ? " opened" : ""), onclick: (e) => { if (e.target.closest("a,button")) return; isOpen ? open.delete(st.id) : open.add(st.id); draw(); }},
+        h("td", {class: "mute"}, isOpen ? "▾" : "▸"),
+        h("td", {style: "min-width:180px"}, h("div", {style: "font-weight:500;color:#fff"}, s.name || st.name), h("div", {class: "sub"}, s.category || (s.program ? "Program " + s.program : ""))),
+        h("td", {class: "mono small", style: "max-width:230px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap", title: (s.sources || [])[st.source_index || 0]}, (s.sources || [])[st.source_index || 0] || ""),
+        h("td", {}, h("span", {class: "pill " + mc}, ml)),
+        h("td", {}, gpuTxt), h("td", {}, outputSummary(s)),
+        h("td", {}, run ? st.cpu_pct.toFixed(1) + "%" : "-"),
+        h("td", {}, run && st.in_kbps ? kbps(st.in_kbps) : "-"),
+        h("td", {class: "mono small"}, run ? uptime(st.since) : "-"),
+        h("td", {style: run && st.speed && st.speed < 0.95 ? "color:#fcd34d" : ""}, run ? `${(st.speed || 0).toFixed(2)}x` : "-"),
+        h("td", {}, h("span", {class: "pill " + sc, title: st.last_error || ""}, sl)),
+        h("td", {}, h("div", {class: "row", style: "gap:6px;flex-wrap:nowrap"},
+          h("a", {href: "#/stream/" + st.id}, "Edit"),
+          st.state === "stopped" ? h("button", {class: "btn small", onclick: () => act(st.id, "start")}, "Start") : h("button", {class: "btn small danger", onclick: () => act(st.id, "stop")}, "Stop"),
+          h("button", {class: "btn small", onclick: () => act(st.id, "restart")}, "Restart"),
+          h("a", {class: "btn small", href: "#/logs?stream=" + st.id}, "Log"))));
+      return isOpen ? [tr, h("tr", {class: "detailrow"}, h("td", {colspan: 12}, details(st, s, p, D)))] : [tr];
+    }) : [h("tr", {}, h("td", {colspan: 12, class: "empty"}, rows.length ? "No channel matches." : "No channels yet. Use Add stream or Split input."))]));
+  }
+  async function act(id, a) { try { await post(`/api/streams/${id}/${a}`, {}); } catch (e) { toast(e.message, true); } setTimeout(refresh, 700); }
+  async function refresh() {
+    try { D = await api("/api/dashboard"); } catch { return; }
+    $("ver").textContent = D.version ? "tcpanel " + D.version : "";
+    sub.textContent = `${location.hostname} · ${(D.gpus || []).length} GPUs · ${D.configured} streams configured`;
+    banner.replaceChildren(D.ffmpeg && D.ffmpeg.problem ? h("div", {class: "errbox"}, h("b", {}, "FFmpeg: "), D.ffmpeg.problem) : null);
+    statsBox.replaceChildren(
+      stat("Live streams", D.live, `of ${D.configured} configured`), stat("Input traffic", mbps(D.input_mbps), D.roles_set ? "input cards" : "all cards"),
+      stat("Output traffic", mbps(D.output_mbps), D.roles_set ? "output cards" : "all cards"),
+      stat("Alerts", D.alerts, D.alerts ? `${D.alerts} channel(s) restarting or failing` : "all good"));
+    gpuBox.replaceChildren(...((D.gpus || []).length ? D.gpus.map((g) => {
+      const mem = Math.round((100 * g.mem_used_mb) / Math.max(1, g.mem_total_mb));
+      return h("section", {class: "card gpu"},
+        h("div", {class: "gpuhead"}, h("div", {}, h("h2", {}, `GPU ${g.index} · ${gpuShort(g.name)}`), h("div", {class: "small mute"}, `${gpuArch(g.name)} · ${Math.round(g.mem_total_mb / 1024)} GB`)),
+          h("span", {class: "pill"}, `${D.assigned[g.index] || 0} streams assigned`)),
+        meter("Video encoder (NVENC)", g.encoder_util + "%", g.encoder_util, "var(--green)"),
+        meter("GPU core", g.gpu_util + "%", g.gpu_util, "var(--blue)"),
+        meter("Video memory", `${(g.mem_used_mb / 1024).toFixed(1)} of ${Math.round(g.mem_total_mb / 1024)} GB`, mem, "var(--purple)"),
+        h("div", {class: "small mute"}, "Temperature ", h("b", {style: "color:#fff"}, g.temp_c + " °C"), "    Encoder sessions ", h("b", {style: "color:#fff"}, g.encoder_sessions)));
+    }) : [h("section", {class: "card", style: "flex:1"}, h("div", {class: "mute"}, "No NVIDIA GPU found (nvidia-smi)."))]));
+    const outs = (D.cards || []).filter((c) => (D.roles_set ? c.role === "output" : c.ipv4));
+    outBox.replaceChildren(...(outs.length ? outs.map((c) => h("div", {},
+      h("div", {}, h("div", {style: "color:#fff;font-weight:500"}, `${c.name} · ${c.ipv4 || "no IP"}`), h("div", {class: "small mute"}, (c.label || (c.role ? c.role : "role not set")) + ` · out ${mbps(c.tx_mbps)} · in ${mbps(c.rx_mbps)}`)),
+      h("span", {class: "pill " + (c.up ? "live" : "")}, c.up ? "Up" : "Down"))) : [h("div", {class: "mute"}, "Set card roles on the Network cards page.")]));
+    evBox.replaceChildren(...((D.events || []).length ? D.events.map((e) => h("div", {class: e.bad ? "bad" : ""}, h("time", {}, tm(e.time)), h("span", {}, e.text))) : [h("div", {class: "mute"}, "Nothing yet.")]));
+    draw();
+  }
+  await refresh(); timer = setInterval(refresh, 5000);
+}
+const kbps = (k) => (k >= 1000 ? (k / 1000).toFixed(1) + " Mbps" : Math.round(k) + " kbps");
+function uptime(iso) {
+  let t = Math.max(0, Math.floor((Date.now() - new Date(iso)) / 1000)); const d = Math.floor(t / 86400); t %= 86400;
+  const p2 = (n) => String(n).padStart(2, "0");
+  return (d ? d + "d " : "") + `${p2(Math.floor(t / 3600))}:${p2(Math.floor((t % 3600) / 60))}:${p2(t % 60)}`;
+}
+function copyBtn(text) {
+  return h("button", {class: "copy", title: "Copy", onclick: async (e) => {
+    e.stopPropagation();
+    try { await navigator.clipboard.writeText(text); } catch { const ta = h("textarea", {}, text); document.body.append(ta); ta.select(); document.execCommand("copy"); ta.remove(); }
+    toast("Copied");
+  }}, "⧉");
+}
+function outputURLs(s, D) {
+  const [host0, port] = (D.stream_listen || "").split(/:(?=\d+$)/);
+  const host = !host0 || host0 === "0.0.0.0" || host0 === "127.0.0.1" ? location.hostname : host0;
+  const base = `http://${host}${port && port !== "80" ? ":" + port : ""}/stream/${s.id}`;
+  const p = effective(s); const vids = (p.video || []);
+  const vname = (o) => (["transcode", "transcode_logo"].includes(p.mode) && vids.length > 1 ? (o.variant < 0 ? " (all variants)" : ` (${vids[o.variant]?.height}p)`) : "");
+  const list = [];
+  for (const o of s.outputs || []) {
+    if (o.type === "hls") list.push(["HLS" + vname(o), base + "/index.m3u8"]);
+    else if (o.type === "hls_fmp4") list.push(["HLS fMP4" + vname(o), base + "/fmp4/index.m3u8"]);
+    else if (o.type === "dash") list.push(["DASH" + vname(o), base + "/dash/manifest.mpd"]);
+    else if (o.type === "mss") list.push(["MSS" + vname(o), base + "/mss/Manifest"]);
+    else if (o.type === "jpeg") list.push(["JPEG", base + "/preview.jpg"]);
+    else if (o.type === "http_ts") {
+      if (o.variant < 0 && vids.length > 1 && ["transcode", "transcode_logo"].includes(p.mode)) vids.forEach((v, i) => list.push([`HTTP-TS (${v.height}p)`, i === 0 ? base + "/index.ts" : `${base}/${i}/index.ts`]));
+      else list.push(["HTTP-TS" + vname(o), o.variant > 0 ? `${base}/${o.variant}/index.ts` : base + "/index.ts"]);
+    } else if (o.type === "file") list.push(["Recording", "/var/lib/tcpanel/rec/" + s.id + "/"]);
+    else list.push([o.type.toUpperCase() + vname(o) + (o.nic ? " via " + o.nic : ""), o.url || ""]);
+  }
+  list.push(["Player", base + "/embed.html"]);
+  return list;
+}
+function details(st, s, p, D) {
+  const run = st.state === "running";
+  const ln = (...k) => h("div", {class: "dl"}, ...k);
+  const left = [
+    ln(`CPU Usage: ${run ? st.cpu_pct.toFixed(1) : "0.0"}%`), ln(`System Memory Usage: ${run ? Math.round(st.mem_mb) : 0} MiB`), ln(`Input traffic: ${run ? kbps(st.in_kbps) : "-"}`), h("div", {class: "gap"}),
+    ...(s.sources || []).map((u, i) => ln(`Input #${i + 1}: `, h("span", {class: "url"}, u), copyBtn(u),
+      run && (st.source_index || 0) === i ? h("span", {class: "ok", title: "This input is in use"}, " ✓") : (i > 0 ? h("span", {class: "mute"}, " backup") : null))),
+    s.program ? ln(`Program: ${s.program}`) : null,
+    ...(st.input_info || []).map((x) => ln(x)),
+    run && !(st.input_info || []).length ? ln(h("span", {class: "mute"}, "Reading input details...")) : null,
+  ];
+  const gpuLine = st.gpu >= 0 && run ? `GPU ${st.gpu} Usage: DEC ${st.gpu_dec}%  SM ${st.gpu_sm}%  ENC ${st.gpu_enc}%` : `GPU Usage: ${["copy", "audio"].includes(p.mode) ? "not needed (copy)" : run ? "none, runs on CPU" : "-"}`;
+  const right = [
+    ln(gpuLine), ln(`Graphics Memory Usage: ${run ? st.gpu_mem_mb : 0} MiB`), ln(`Output traffic: ${run ? kbps(st.out_kbps) : "-"}`), h("div", {class: "gap"}),
+    ...outputURLs(s, D).map(([label, u]) => ln(`${label}: `, h("span", {class: "url"}, u), u ? copyBtn(u) : null)),
+    (st.output_info || []).length ? h("div", {class: "gap"}) : null,
+    ...(st.output_info || []).map((x) => ln(x)),
+  ];
+  return h("div", {class: "dwrap"}, st.last_error && st.state !== "running" ? h("div", {class: "errbox", style: "margin-bottom:12px"}, st.last_error) : null,
+    h("div", {class: "details"}, h("div", {}, left), h("div", {}, right)));
+}
+function stat(label, v, sub) { return h("div", {class: "card stat"}, h("div", {class: "small mute"}, label), h("div", {class: "v"}, v), h("div", {class: "small mute"}, sub)); }
+function meter(label, right, pct, color) {
+  return h("div", {}, h("div", {class: "meter"}, h("span", {}, label), h("span", {}, right)), h("div", {class: "bar"}, h("i", {style: `width:${Math.min(100, Math.max(0, pct))}%;background:${color}`})));
+}
+
+// ------------------------------------------------------------------ stream editor
+const VARIANTS = {"1080p": [1920, 1080, 6000, 4000], "720p": [1280, 720, 3000, 2000], "480p": [854, 480, 1200, 800], "360p": [640, 360, 700, 500]};
+const OUT_TYPES = [["udp", "MPEG-TS over UDP / multicast"], ["http_ts", "MPEG-TS over HTTP"], ["hls", "HLS"], ["hls_fmp4", "HLS fMP4 (M4S)"], ["dash", "DASH"],
+  ["mss", "MSS (Smooth Streaming)"], ["srt", "SRT (caller)"], ["rtmp", "RTMP push"], ["rtsp", "RTSP push"], ["icecast", "SHOUTcast / Icecast"], ["jpeg", "JPEG preview"], ["file", "Record to file"]];
+const NEEDS_URL = {udp: "udp://239.20.1.1:5000", srt: "srt://host:9000?mode=caller", rtmp: "rtmp://server/app/key", rtsp: "rtsp://127.0.0.1:8554/name", icecast: "icecast://source:pass@host:8000/mount"};
+const INPUT_KINDS = {udp: "UDP", udp_multicast: "UDP multicast", rtp: "RTP", tcp: "TCP", http_ts: "HTTP (TS)", hls: "HLS (M3U8)", dash: "DASH (MPD)", rtmp: "RTMP", srt: "SRT", rtsp: "RTSP", rist: "RIST", file: "File on server", capture: "Capture card", http_unknown: "HTTP link, press Scan to check", unknown: "Not recognised"};
+
+function newStream() {
+  return {id: 0, name: "", category: "", enabled: true, sources: [""], input_nic: "", program: 0, format_flags: ["genpts", "discardcorrupt"], gpu: "auto",
+    mode: "transcode", profile_id: 0, video_map: "", audio_map: "a:0", subtitle_map: "",
+    custom: {name: "custom", mode: "transcode", speed: "low_latency", video: [{codec: "h264_nvenc", width: 1280, height: 720, rc: "cbr", bitrate_kbps: 3000}],
+      keyframe_frames: 50, frame_rate: 0, deinterlace: true, audio: [{codec: "aac", bitrate_kbps: 128}], audio_channels: 2, audio_sample_rate: 48000, audio_volume: 1},
+    overlay: null, outputs: [{type: "hls", variant: -1, seconds: 2, list: 5}], limits: {min_speed: 0.9, error_max: 0}};
+}
+
+async function pageEditor(idStr) {
+  await loadCfg();
+  const isNew = !idStr || idStr === "new";
+  const orig = isNew ? null : CFG.streams.find((s) => String(s.id) === idStr);
+  if (!isNew && !orig) throw new Error("Stream not found");
+  const ed = JSON.parse(JSON.stringify(orig || newStream()));
+  if (!ed.sources || !ed.sources.length) ed.sources = [""];
+  if (!ed.mode) ed.mode = effective(ed).mode;
+  if (!ed.custom && !CFG.profiles.find((p) => p.id === ed.profile_id)) ed.custom = newStream().custom;
+  const v = $("view");
+  const left = h("div", {class: "col"});
+  const stepsBox = h("ol", {class: "steps"}), cmdBox = h("pre", {class: "cmd"}, "..."), cmdNote = h("div", {class: "small mute"}), errBox = h("div");
+  const kindPill = h("span", {class: "pill"}, "Waiting for an address");
+  v.replaceChildren(
+    h("div", {class: "head"}, h("div", {}, h("h1", {}, isNew ? "New stream" : ed.name), h("div", {class: "mute small"}, "Pick what should happen to this channel. The steps and the FFmpeg command on the right change as you choose.")),
+      h("a", {href: "#/streams"}, "Back to streams")),
+    h("div", {class: "editor"}, left,
+      h("div", {class: "sticky"},
+        h("section", {class: "card"}, h("h2", {}, "What will happen"), stepsBox),
+        h("section", {class: "card"}, h("h2", {}, "FFmpeg command"), cmdBox, h("div", {style: "height:10px"}), errBox, cmdNote,
+          h("p", {class: "small mute"}, "The agent runs this as a list of arguments, never as a shell line, so a bad name or URL cannot run other commands.")))));
+  let pt = null;
+  function schedulePreview() { clearTimeout(pt); pt = setTimeout(preview, 350); }
+  async function preview() {
+    try {
+      const r = await post("/api/preview", ed);
+      kindPill.textContent = ed.sources[0] ? INPUT_KINDS[r.kind] || r.kind : "Waiting for an address";
+      kindPill.className = "pill " + (ed.sources[0] ? (r.kind === "unknown" ? "warn" : "live") : "");
+      stepsBox.replaceChildren(...(r.steps || []).map((s, i) => h("li", {}, h("span", {class: "n"}, i + 1), h("span", {class: "tx"}, s.text), s.tag ? h("span", {class: "tag" + (s.tag === "CPU" ? " cpu" : "")}, s.tag) : null)));
+      cmdBox.textContent = r.preview ? r.preview.replace(/ -(?=(i|filter_complex|map|c:v:0|c:a:0|f) )/g, " \\\n  -") : "-";
+      errBox.replaceChildren(r.error ? h("div", {class: "errbox"}, r.error) : "");
+      const g = (CFG.gpus || []).find((x) => x.index === r.gpu);
+      cmdNote.textContent = r.preview ? (r.gpu >= 0 ? `Runs on GPU ${r.gpu} (${gpuShort(g?.name)}) right now.` : "Runs without GPU (copy or CPU).") : "";
+    } catch (e) { errBox.replaceChildren(h("div", {class: "errbox"}, e.message)); }
+  }
+  const cards = (CFG.cards || []).filter((c) => c.ipv4);
+  const cardOpts = (empty) => [["", empty], ...cards.map((c) => [c.ipv4, `${c.name} · ${c.ipv4}${c.label ? " · " + c.label : ""}`])];
+  const isTx = () => ed.mode === "transcode" || ed.mode === "transcode_logo";
+  function ensureCustom() {
+    if (!ed.custom) { const p = CFG.profiles.find((x) => x.id === ed.profile_id); ed.custom = JSON.parse(JSON.stringify(p || newStream().custom)); ed.custom.name = "custom"; }
+    ed.custom.mode = ed.mode === "transcode_logo" ? "transcode" : ed.mode;
+  }
+  function draw() {
+    const c = ed.custom; const usingProfile = !c;
+    const sections = [];
+    sections.push(h("section", {class: "card sect"}, h("h2", {}, "Channel"),
+      h("div", {class: "grid2"}, field("Channel name", txt(ed.name, (x) => { ed.name = x; }, {placeholder: "Sports 1 HD"})),
+        field("Category", h("input", {value: ed.category || "", list: "cats", oninput: (e) => { ed.category = e.target.value; }})),
+        h("datalist", {id: "cats"}, [...new Set(CFG.streams.map((s) => s.category).filter(Boolean))].map((x) => h("option", {value: x})))),
+      h("div", {class: "checks"}, h("label", {}, h("input", {type: "checkbox", checked: ed.enabled, onchange: (e) => { ed.enabled = e.target.checked; }}), "Enabled (starts with the server)"),
+        h("label", {}, h("input", {type: "checkbox", checked: ed.on_demand, onchange: (e) => { ed.on_demand = e.target.checked; }}), "Only start by hand"))));
+    // input
+    const scanBtn = h("button", {type: "button", class: "btn", onclick: () => scanDialog()}, "Scan input");
+    sections.push(h("section", {class: "card sect"}, h("h2", {}, "Input"),
+      ed.sources.map((u, i) => h("div", {class: "inrow"},
+        field(i === 0 ? "Input #1 (main). Paste anything, the panel finds out the type." : `Input #${i + 1} (backup, used if the ones above stop)`,
+          txt(u, (x) => { ed.sources[i] = x; schedulePreview(); }, {placeholder: i === 0 ? "udp://239.10.1.5:5000 or http://.../index.m3u8" : "http://backup/stream.ts", class: "mono"})),
+        i === 0 ? h("label", {}, "Detected type", h("div", {style: "padding-top:10px"}, kindPill)) :
+          h("button", {type: "button", class: "btn small danger", style: "align-self:end;justify-self:start;margin-bottom:5px", onclick: () => { ed.sources.splice(i, 1); draw(); schedulePreview(); }}, "Remove"))),
+      h("div", {class: "grid2"},
+        h("div", {}, h("button", {type: "button", class: "chip", onclick: () => { ed.sources.push(""); draw(); }}, "+ Add backup input"),
+          h("div", {class: "small mute", style: "margin-top:6px"}, "After 3 quick failures the channel moves to the next input, and back to #1 at the end of the list.")),
+        field("Read from card (for multicast)", select(cardOpts("Any card"), ed.input_nic, (x) => { ed.input_nic = x; schedulePreview(); }))),
+      h("div", {class: "grid2"}, field("Channel inside the input (MPTS program number)", num(ed.program, (x) => { ed.program = x; schedulePreview(); }, {min: 0}), "0 = whole input. Use Scan to see the list."),
+        h("label", {}, "Check what is inside", h("div", {class: "row", style: "align-items:center;gap:12px"}, scanBtn,
+          h("a", {href: "#", onclick: (e) => { e.preventDefault(); location.hash = `#/split?url=${encodeURIComponent(ed.sources[0] || "")}&nic=${encodeURIComponent(ed.input_nic || "")}`; }}, "Many channels in one stream? Split them")))),
+      h("div", {}, h("div", {class: "small mute", style: "margin-bottom:8px"}, "Inputs the panel can take"),
+        h("div", {class: "chips"}, ["UDP", "UDP multicast", "RTP", "TCP", "HTTP and HTTPS", "HLS (M3U8)", "DASH (MPD)", "RTMP and RTMPS", "SRT", "RTSP", "RIST", "File on server", "Capture card (SDI, HDMI)"].map((x) => h("span", {class: "chip ro"}, x))))));
+    // modes
+    const modeCard = (k, title, desc, note) => h("button", {type: "button", class: "mode" + (ed.mode === k ? " on" : ""), onclick: () => {
+      ed.mode = k;
+      if (k === "copy" || k === "audio") ensureCustom();
+      if (k === "transcode_logo" && !ed.overlay) ed.overlay = {image: "", name: "", x: "W-w-24", y: "24", opacity: 0.9, size_pct: 12};
+      if (k !== "transcode_logo") ed.overlay = null;
+      if (ed.custom) ed.custom.mode = k === "transcode_logo" ? "transcode" : k;
+      draw(); schedulePreview();
+    }}, h("b", {}, title), h("span", {}, desc), h("em", {}, note));
+    sections.push(h("section", {class: "card sect"}, h("h2", {}, "What should the panel do with it?"), h("div", {class: "modes"},
+      modeCard("copy", "Copy to copy", "Video and audio go out exactly as they come in.", "No GPU, almost no CPU"),
+      modeCard("audio", "Video copy, audio change", "Video stays untouched. Only the audio is re-encoded.", "No GPU, very low CPU"),
+      modeCard("transcode", "Full GPU transcode", "Change resolution and bitrate, and make several variants.", "Uses the encoder of the chosen card"),
+      modeCard("transcode_logo", "GPU transcode with logo", "Everything above, and a logo is placed on the video.", "Uses the encoder, logo added on the GPU"))));
+    // video
+    if (isTx()) {
+      const profOpts = [["custom", "Custom settings for this channel"], ...CFG.profiles.filter((p) => p.mode === "transcode" || p.mode === "transcode_logo").map((p) => [String(p.id), "Profile: " + p.name])];
+      const vsec = [h("h2", {}, "Video and GPU"), field("Settings from", select(profOpts, usingProfile ? String(ed.profile_id) : "custom", (x) => {
+        if (x === "custom") ensureCustom(); else { ed.custom = null; ed.profile_id = Number(x); }
+        draw(); schedulePreview();
+      }))];
+      if (usingProfile) {
+        const p = CFG.profiles.find((x) => x.id === ed.profile_id) || {};
+        vsec.push(h("div", {class: "okbox"}, `${p.name}: ` + (p.video || []).map((x) => `${x.height}p ${(x.bitrate_kbps / 1000).toFixed(1)} Mbps`).join(", ") + ` · ${(p.video || [])[0]?.codec.includes("hevc") ? "HEVC" : "H.264"} · audio ${(p.audio || [])[0]?.codec || "copy"} ${(p.audio || [])[0]?.bitrate_kbps || ""}k`),
+          h("div", {class: "small mute"}, "Change the profile on the Profiles page; every channel using it follows."));
+      } else {
+        const hevc = (c.video[0]?.codec || "").includes("hevc") || (c.video[0]?.codec || "").includes("265");
+        const has = (k) => c.video.some((x) => x.height === VARIANTS[k][1]);
+        vsec.push(h("div", {class: "grid2"},
+          field("Video codec", chips([["h264", "H.264"], ["hevc", "HEVC"]], (k) => (k === "hevc") === hevc, (k) => {
+            c.video.forEach((x) => { x.codec = k === "hevc" ? "hevc_nvenc" : "h264_nvenc"; const vk = Object.keys(VARIANTS).find((n) => VARIANTS[n][1] === x.height); if (vk) x.bitrate_kbps = VARIANTS[vk][k === "hevc" ? 3 : 2]; });
+            draw(); schedulePreview();
+          })),
+          field("Variants (one output each)", chips(Object.keys(VARIANTS).map((k) => [k, k]), has, (k) => {
+            if (has(k)) { if (c.video.length > 1) c.video = c.video.filter((x) => x.height !== VARIANTS[k][1]); }
+            else c.video.push({codec: hevc ? "hevc_nvenc" : "h264_nvenc", width: VARIANTS[k][0], height: VARIANTS[k][1], rc: "cbr", bitrate_kbps: VARIANTS[k][hevc ? 3 : 2]});
+            c.video.sort((a, b) => b.height - a.height);
+            ed.outputs.forEach((o) => { if (o.variant >= c.video.length) o.variant = c.video.length - 1; });
+            draw(); schedulePreview();
+          }))));
+        vsec.push(h("div", {class: "grid4"}, c.video.map((x) => field(`${x.height}p bitrate (kbps)`, num(x.bitrate_kbps, (n) => { x.bitrate_kbps = n; schedulePreview(); }, {min: 100, step: 100})))));
+      }
+      vsec.push(h("div", {class: "grid2"},
+        field("Which card encodes this channel?", chips([["auto", "Auto"], ...(CFG.gpus || []).map((g) => [String(g.index), gpuShort(g.name)]), ["cpu", "CPU"]], (k) => String(ed.gpu || "auto") === k, (k) => { ed.gpu = k; draw(); schedulePreview(); }), "Auto picks the card with fewer channels and lower encoder load."),
+        usingProfile ? h("div") : field("Speed profile", select([["low_latency", "Low latency (recommended)"], ["balanced", "Balanced"], ["quality", "Best quality (more delay)"]], c.speed || "low_latency", (x) => { c.speed = x; schedulePreview(); }))));
+      sections.push(h("section", {class: "card sect"}, vsec));
+    }
+    // audio
+    if (ed.mode !== "copy" && c) {
+      const a0 = c.audio[0] || (c.audio[0] = {codec: "aac", bitrate_kbps: 128});
+      sections.push(h("section", {class: "card sect"}, h("h2", {}, "Audio"),
+        (CFG.audio_presets || []).length ? field("Audio preset", select([["", "Choose a preset..."], ...CFG.audio_presets.map((p) => [p.id, `${p.name} (${p.codec} ${p.bitrate_kbps}k)`])], "", (x) => {
+          const p = CFG.audio_presets.find((q) => String(q.id) === x); if (!p) return;
+          c.audio = [{codec: p.codec, bitrate_kbps: p.bitrate_kbps}]; c.audio_channels = p.channels; draw(); schedulePreview();
+        })) : null,
+        h("div", {class: "grid3"},
+          field("Audio codec", chips([["aac", "AAC"], ["ac3", "AC3"], ["libmp3lame", "MP3"], ["copy", "Copy"]], (k) => a0.codec === k, (k) => { a0.codec = k; draw(); schedulePreview(); })),
+          field("Audio bitrate", select([[64, "64 kbps"], [96, "96 kbps"], [128, "128 kbps"], [160, "160 kbps"], [192, "192 kbps"], [256, "256 kbps"], [384, "384 kbps"]], a0.bitrate_kbps, (x) => { a0.bitrate_kbps = Number(x); schedulePreview(); })),
+          field("Channels", select([[2, "Stereo"], [1, "Mono"], [6, "5.1"], [0, "Keep source"]], c.audio_channels || 0, (x) => { c.audio_channels = Number(x); schedulePreview(); }))),
+        field("Audio track", select([["a:0", "Track 1 (default)"], ["a:1", "Track 2"], ["a:2", "Track 3"], ["a:3", "Track 4"], ["a", "All tracks"]], ed.audio_map || "a:0", (x) => { ed.audio_map = x; schedulePreview(); }))));
+    }
+    // logo
+    if (ed.mode === "transcode_logo") {
+      const o = ed.overlay;
+      const pos = {tr: ["W-w-24", "24"], tl: ["24", "24"], br: ["W-w-24", "H-h-24"], bl: ["24", "H-h-24"]};
+      const curPos = Object.keys(pos).find((k) => pos[k][0] === o.x && pos[k][1] === o.y);
+      sections.push(h("section", {class: "card sect"}, h("h2", {}, "Logo"),
+        h("div", {class: "logos"}, (CFG.logos || []).map((l) => h("div", {},
+          h("div", {class: "logo" + (o.image === l.path ? " on" : ""), onclick: () => { o.image = l.path; o.name = l.name; draw(); schedulePreview(); }}, h("img", {src: `/api/logos/${encodeURIComponent(l.name)}/image`, alt: l.name})),
+          h("div", {class: "logocap"}, h("span", {}, l.name), h("span", {class: "mute small"}, `used by ${l.used_by}`)))),
+          h("div", {}, h("div", {class: "logo", onclick: () => location.hash = "#/profiles"}, "Upload a logo on the Profiles page"), h("div", {class: "logocap mute"}, "PNG, transparent background"))),
+        h("div", {class: "grid2"},
+          field("Position", chips([["tr", "Top right"], ["tl", "Top left"], ["br", "Bottom right"], ["bl", "Bottom left"]], (k) => k === curPos, (k) => { [o.x, o.y] = pos[k]; draw(); schedulePreview(); })),
+          h("div", {class: "sect", style: "gap:10px"},
+            field(`Size: ${o.size_pct || 0}% of video width`, h("input", {type: "range", min: 3, max: 30, value: o.size_pct || 12, onchange: (e) => { o.size_pct = Number(e.target.value); draw(); schedulePreview(); }})),
+            field(`Opacity: ${Math.round((o.opacity || 1) * 100)}%`, h("input", {type: "range", min: 10, max: 100, value: Math.round((o.opacity || 1) * 100), onchange: (e) => { o.opacity = Number(e.target.value) / 100; draw(); schedulePreview(); }}))))));
+    }
+    // outputs
+    const nvar = isTx() ? ((c ? c.video : (CFG.profiles.find((p) => p.id === ed.profile_id) || {}).video) || []).length : 1;
+    const varLabels = isTx() ? ((c ? c.video : (CFG.profiles.find((p) => p.id === ed.profile_id) || {}).video) || []).map((x) => x.height + "p") : ["Source"];
+    sections.push(h("section", {class: "card sect"}, h("h2", {}, "Where does it go?"),
+      ed.outputs.length ? ed.outputs.map((o, i) => h("div", {class: "outrow"},
+        field("Format", select(OUT_TYPES, o.type, (x) => { o.type = x; if (!NEEDS_URL[x]) delete o.url; draw(); schedulePreview(); })),
+        NEEDS_URL[o.type] ? field("Address", txt(o.url, (x) => { o.url = x; schedulePreview(); }, {placeholder: NEEDS_URL[o.type], class: "mono"})) : h("label", {}, "Address", h("div", {class: "small mute", style: "padding:12px 0"}, outHint(o.type, ed.id))),
+        o.type === "jpeg" || o.type === "icecast" ? h("div") : field("Variant", select([...(["hls", "hls_fmp4", "dash", "mss", "http_ts"].includes(o.type) && nvar > 1 ? [[-1, "All (ABR)"]] : []), ...varLabels.map((l, k) => [k, l])], o.variant ?? 0, (x) => { o.variant = Number(x); schedulePreview(); })),
+        o.type === "udp" ? field("Send out through card", select(cardOpts("Default route"), o.nic, (x) => { o.nic = x; schedulePreview(); })) : h("div"),
+        h("button", {type: "button", class: "btn small danger", title: "Remove", onclick: () => { ed.outputs.splice(i, 1); draw(); schedulePreview(); }}, "✕"))) : h("div", {class: "mute"}, "No outputs yet."),
+      h("div", {class: "chips"}, [["udp", "+ UDP / multicast"], ["hls", "+ HLS"], ["http_ts", "+ HTTP-TS"], ["srt", "+ SRT"], ["dash", "+ DASH"], ["rtmp", "+ RTMP"], ["jpeg", "+ JPEG preview"], ["more", "+ Other..."]].map(([t, l]) =>
+        h("button", {type: "button", class: "chip", onclick: () => { ed.outputs.push({type: t === "more" ? "rtsp" : t, variant: ["hls", "dash", "http_ts"].includes(t) && nvar > 1 ? -1 : 0, ...(t === "jpeg" ? {seconds: 10} : {})}); draw(); schedulePreview(); }}, l)))));
+    // advanced
+    sections.push(advanced(ed, c, schedulePreview, draw));
+    // buttons
+    sections.push(h("div", {class: "actions"},
+      isNew ? null : h("button", {class: "btn danger", onclick: async () => { if (!confirm(`Delete ${ed.name}?`)) return; try { await post(`/api/streams/${ed.id}`, {}, "DELETE"); toast("Deleted"); location.hash = "#/streams"; } catch (e) { toast(e.message, true); } }}, "Delete"),
+      h("a", {class: "btn", href: "#/streams"}, "Cancel"),
+      h("button", {class: "btn", onclick: () => save(false)}, "Save"),
+      h("button", {class: "btn primary", onclick: () => save(true)}, "Save and start")));
+    left.replaceChildren(...sections);
+  }
+  async function save(start) {
+    ed.sources = ed.sources.map((s) => (s || "").trim()).filter(Boolean);
+    try {
+      const r = await post(isNew ? `/api/streams?start=${start ? 1 : 0}` : `/api/streams/${ed.id}?start=${start ? 1 : 0}`, ed, isNew ? "POST" : "PUT");
+      if (start && !isNew) await post(`/api/streams/${r.id}/start`, {}).catch(() => {});
+      toast(start ? "Saved and started" : "Saved"); location.hash = "#/streams";
+    } catch (e) { if (!ed.sources.length) ed.sources = [""]; toast(e.message, true); }
+  }
+  async function scanDialog() {
+    const body = h("div", {class: "sect"}, h("div", {class: "mute"}, `Reading ${ed.sources[0]} for 5 seconds...`));
+    dialog("Scan input", body);
+    try {
+      const r = await post("/api/scan", {url: ed.sources[0], nic: ed.input_nic, seconds: 5});
+      body.replaceChildren(h("div", {class: "tablewrap"}, h("table", {class: "t"}, h("thead", {}, h("tr", {}, ["Program", "Name", "Video", "Audio", "Bitrate", "Lost", ""].map((x) => h("th", {}, x)))),
+        h("tbody", {}, r.programs.map((p) => h("tr", {}, h("td", {class: "mono"}, p.program), h("td", {}, p.name), h("td", {}, p.video), h("td", {}, p.audio), h("td", {}, p.kbps ? (p.kbps / 1000).toFixed(1) + " Mbps" : "-"),
+          h("td", {}, h("span", {class: "pill " + (p.lost ? "warn" : "live")}, p.lost ? p.lost + " lost" : "0")),
+          h("td", {}, h("button", {class: "btn small", onclick: () => { ed.program = p.program; if (!ed.name) ed.name = p.name; $("dlg").close(); draw(); schedulePreview(); }}, "Use this"))))))),
+        r.programs.length > 1 ? h("a", {href: `#/split?url=${encodeURIComponent(ed.sources[0])}&nic=${encodeURIComponent(ed.input_nic || "")}`, onclick: () => $("dlg").close()}, `Split all ${r.programs.length} channels`) : null);
+    } catch (e) { body.replaceChildren(h("div", {class: "errbox"}, e.message)); }
+  }
+  draw(); preview();
+}
+function outHint(type, id) {
+  const sid = id || "<id>";
+  return {http_ts: `http://this-server/stream/${sid}/index.ts`, hls: `http://this-server/stream/${sid}/index.m3u8`, hls_fmp4: `/stream/${sid}/fmp4/index.m3u8`, dash: `/stream/${sid}/dash/manifest.mpd`,
+    mss: `/stream/${sid}/mss/Manifest`, jpeg: `/stream/${sid}/preview.jpg`, file: "1-hour files in /var/lib/tcpanel/rec"}[type] || "";
+}
+
+function advanced(ed, c, changed, redraw) {
+  const P = c || null; // profile-level fields only for custom settings
+  const ch = (f) => (x) => { f(x); changed(); };
+  const flags = ["genpts", "igndts", "discardcorrupt", "nobuffer"];
+  ed.limits = ed.limits || {};
+  return h("details", {class: "card adv"}, h("summary", {}, "Advanced settings (XAccel style)"),
+    h("div", {class: "sect", style: "margin-top:16px"},
+      P ? [h("h3", {}, "Video"),
+        h("div", {class: "grid4"},
+          field("Frame rate", num(P.frame_rate, ch((x) => P.frame_rate = x)), "0 = keep"),
+          field("Keyframe every (frames)", num(P.keyframe_frames, ch((x) => P.keyframe_frames = x))),
+          field("Video profile", select([["", "Auto"], ["baseline", "Baseline"], ["main", "Main"], ["high", "High"]], P.video_profile || "", ch((x) => P.video_profile = x))),
+          field("Video level", txt(P.video_level, ch((x) => P.video_level = x), {placeholder: "auto, 4.0, 4.1"})),
+          field("Pixel format", select([["", "Auto"], ["yuv420p", "yuv420p"], ["nv12", "nv12"]], P.pixel_format || "", ch((x) => P.pixel_format = x))),
+          field("Aspect ratio", select([["", "Auto"], ["16:9", "16:9"], ["4:3", "4:3"]], P.aspect_ratio || "", ch((x) => P.aspect_ratio = x))),
+          field("Video sync", select([["", "Auto"], ["cfr", "CFR"], ["vfr", "VFR"], ["passthrough", "Passthrough"]], P.video_sync || "", ch((x) => P.video_sync = x)))),
+        h("div", {class: "checks"}, h("label", {}, h("input", {type: "checkbox", checked: P.deinterlace, onchange: (e) => { P.deinterlace = e.target.checked; changed(); }}), "Deinterlace (FTA 1080i/576i)"),
+          h("label", {}, h("input", {type: "checkbox", checked: P.subtitle_copy, onchange: (e) => { P.subtitle_copy = e.target.checked; if (P.subtitle_copy && !ed.subtitle_map) ed.subtitle_map = "s:0?"; changed(); }}), "Copy subtitles")),
+        h("h3", {}, "Overlay text"),
+        h("div", {class: "grid4"},
+          field("Text", txt(P.overlay_text?.text, ch((x) => { P.overlay_text = Object.assign({x: 100, y: 100, font_size: 28, color: "white"}, P.overlay_text || {}, {text: x}); if (!x) P.overlay_text = null; }))),
+          field("x", num(P.overlay_text?.x, ch((x) => { if (P.overlay_text) P.overlay_text.x = x; }))), field("y", num(P.overlay_text?.y, ch((x) => { if (P.overlay_text) P.overlay_text.y = x; }))),
+          field("Font size", num(P.overlay_text?.font_size, ch((x) => { if (P.overlay_text) P.overlay_text.font_size = x; })))),
+        h("h3", {}, "Delogo (blur an old logo)"),
+        h("div", {class: "grid4"}, ["x", "y", "w", "h"].map((k) => field(k, num(P.delogo?.[k.toUpperCase()], ch((x) => { P.delogo = Object.assign({X: 0, Y: 0, W: 0, H: 0}, P.delogo || {}); P.delogo[k.toUpperCase()] = x; }))))),
+        h("h3", {}, "Audio"),
+        h("div", {class: "grid4"},
+          field("Sample rate", select([[0, "Keep"], [44100, "44100 Hz"], [48000, "48000 Hz"]], P.audio_sample_rate || 0, ch((x) => P.audio_sample_rate = Number(x)))),
+          field("Volume", num(P.audio_volume || 1, ch((x) => P.audio_volume = x), {step: 0.1, min: 0, max: 5})))]
+        : h("div", {class: "small mute"}, "Video and audio details come from the chosen profile."),
+      h("h3", {}, "Input"),
+      h("div", {class: "checks"}, flags.map((f) => h("label", {}, h("input", {type: "checkbox", checked: (ed.format_flags || []).includes(f), onchange: (e) => {
+        ed.format_flags = (ed.format_flags || []).filter((x) => x !== f); if (e.target.checked) ed.format_flags.push(f); changed(); }}), "+" + f)),
+        h("label", {}, h("input", {type: "checkbox", checked: ed.rate_emulation, onchange: (e) => { ed.rate_emulation = e.target.checked; changed(); }}), "Rate emulation (-re, for files)")),
+      h("div", {class: "grid4"}, field("Video map", txt(ed.video_map, ch((x) => ed.video_map = x), {placeholder: "v:0"})), field("Subtitle map", txt(ed.subtitle_map, ch((x) => ed.subtitle_map = x), {placeholder: "s:0?"}))),
+      h("h3", {}, "MPEG-TS service"),
+      h("div", {class: "grid4"},
+        field("Service ID", num(ed.service_id, ch((x) => ed.service_id = x))), field("Service name", txt(ed.service_name, ch((x) => ed.service_name = x))),
+        field("Provider", txt(ed.service_provider, ch((x) => ed.service_provider = x))),
+        field("Service type", select([["", "Default"], ["digital_tv", "Digital TV"], ["digital_radio", "Radio"], ["advanced_codec_digital_hdtv", "HD (H.264)"], ["hevc_digital_hdtv", "HD (HEVC)"]], ed.service_type || "", ch((x) => ed.service_type = x))),
+        field("PMT start PID", num(ed.pmt_start_pid, ch((x) => ed.pmt_start_pid = x))), field("Start PID", num(ed.start_pid, ch((x) => ed.start_pid = x)))),
+      h("h3", {}, "Colour"),
+      h("div", {class: "grid4"}, [["color_range", ["", "tv", "pc"]], ["color_space", ["", "bt709", "bt470bg", "smpte170m"]], ["color_primaries", ["", "bt709", "bt470bg", "smpte170m"]], ["color_trc", ["", "bt709", "smpte170m"]]].map(([k, opts]) =>
+        field(k.replace("_", " "), select(opts.map((o) => [o, o || "Auto"]), ed[k] || "", ch((x) => ed[k] = x))))),
+      h("h3", {}, "Watchdog"),
+      h("div", {class: "grid4"},
+        field("Restart if speed below", num(ed.limits.min_speed, ch((x) => ed.limits.min_speed = x), {step: 0.05}), "0.9 = 90% of real time, for 30 s"),
+        field("Restart if fps below", num(ed.limits.min_fps, ch((x) => ed.limits.min_fps = x))),
+        field("Restart after errors / minute", num(ed.limits.error_max, ch((x) => ed.limits.error_max = x)), "0 = off"),
+        field("EPG channel ID", txt(ed.epg_channel_id, (x) => { ed.epg_channel_id = x; })))));
+}
+
+// ------------------------------------------------------------------ profiles, logos, audio
+async function pageProfiles() {
+  await loadCfg();
+  const v = $("view");
+  const usedBy = (id) => CFG.streams.filter((s) => !s.custom && s.profile_id === id).length;
+  const logoName = h("input", {placeholder: "name, e.g. ten1", style: "max-width:200px"}), logoFile = h("input", {type: "file", accept: "image/png"});
+  const ap = {name: "", codec: "aac", bitrate_kbps: 128, channels: 2};
+  v.replaceChildren(
+    h("div", {class: "head"}, h("div", {}, h("h1", {}, "Profiles, logos and audio"), h("div", {class: "mute small"}, "Make a setup once, then pick it on any channel.")),
+      h("a", {class: "btn primary", href: "#/profile/new"}, "Add profile")),
+    h("section", {class: "card"}, h("h2", {}, "Video profiles (variants)"),
+      CFG.profiles.length ? h("div", {class: "tablewrap"}, h("table", {class: "t"}, h("thead", {}, h("tr", {}, ["Profile", "Mode", "Variants", "Codec", "Audio", "Used by", ""].map((x) => h("th", {}, x)))),
+        h("tbody", {}, CFG.profiles.map((p) => h("tr", {}, h("td", {style: "font-weight:500;color:#fff"}, p.name), h("td", {}, h("span", {class: "pill " + (MODES[p.mode] || ["", ""])[1]}, (MODES[p.mode] || [p.mode])[0])),
+          h("td", {}, (p.video || []).map((x) => `${x.height ? x.height + "p" : "source"} ${(x.bitrate_kbps / 1000).toFixed(1)} Mbps`).join(", ") || "-"),
+          h("td", {}, (p.video || [])[0] ? ((p.video[0].codec || "").includes("hevc") || (p.video[0].codec || "").includes("265") ? "HEVC" : "H.264") : "-"),
+          h("td", {}, (p.audio || [])[0] ? `${p.audio[0].codec.replace("libmp3lame", "mp3").toUpperCase()} ${p.audio[0].bitrate_kbps}k ${({1: "mono", 2: "stereo", 6: "5.1"})[p.audio_channels] || ""}` : "copy"),
+          h("td", {}, plural(usedBy(p.id), "channel")),
+          h("td", {}, h("div", {class: "row", style: "gap:6px;flex-wrap:nowrap"}, h("a", {class: "btn small", href: "#/profile/" + p.id}, "Edit"),
+            h("button", {class: "btn small danger", onclick: async () => { if (!confirm("Delete profile " + p.name + "?")) return; try { await post("/api/profiles/" + p.id, {}, "DELETE"); route(); } catch (e) { toast(e.message, true); } }}, "Delete")))))))) : h("div", {class: "mute"}, "No profiles yet.")),
+    h("section", {class: "card"}, h("h2", {}, "Logo library"),
+      h("div", {class: "logos"}, (CFG.logos || []).map((l) => h("div", {}, h("div", {class: "logo"}, h("img", {src: `/api/logos/${encodeURIComponent(l.name)}/image`, alt: l.name})),
+        h("div", {class: "logocap"}, h("b", {style: "color:#fff;font-weight:500"}, l.name), h("span", {class: "mute small"}, `used by ${plural(l.used_by, "channel")} `,
+          h("a", {href: "#", onclick: async (e) => { e.preventDefault(); if (!confirm("Delete logo " + l.name + "?")) return; try { await post("/api/logos/" + encodeURIComponent(l.name), {}, "DELETE"); route(); } catch (er) { toast(er.message, true); } }}, "delete"))))),
+        h("div", {}, h("div", {class: "logoup"}, logoName, logoFile,
+          h("button", {class: "btn small", onclick: async () => {
+            if (!logoFile.files[0]) return toast("Choose a PNG file", true);
+            const fd = new FormData(); fd.append("name", logoName.value.trim()); fd.append("file", logoFile.files[0]);
+            try { await post("/api/logos", fd); toast("Logo uploaded"); route(); } catch (e) { toast(e.message, true); }
+          }}, "Upload")), h("div", {class: "logocap"}, h("b", {style: "color:#fff;font-weight:500"}, "Upload a PNG"), h("span", {class: "mute small"}, "Transparent background works best"))))),
+    h("section", {class: "card"}, h("h2", {}, "Audio presets"),
+      h("div", {class: "tablewrap"}, h("table", {class: "t"}, h("thead", {}, h("tr", {}, ["Preset", "Codec", "Bitrate", "Channels", ""].map((x) => h("th", {}, x)))),
+        h("tbody", {}, (CFG.audio_presets || []).map((p) => h("tr", {}, h("td", {style: "color:#fff;font-weight:500"}, p.name), h("td", {}, p.codec.replace("libmp3lame", "mp3").toUpperCase()), h("td", {}, p.bitrate_kbps + " kbps"),
+          h("td", {}, ({0: "Keep source", 1: "Mono", 2: "Stereo", 6: "5.1"})[p.channels] || p.channels),
+          h("td", {}, h("button", {class: "btn small danger", onclick: async () => { try { await post("/api/audio-presets/" + p.id, {}, "DELETE"); route(); } catch (e) { toast(e.message, true); } }}, "Delete")))),
+          h("tr", {}, h("td", {}, txt("", (x) => ap.name = x, {placeholder: "New preset name"})),
+            h("td", {}, select([["aac", "AAC"], ["ac3", "AC3"], ["libmp3lame", "MP3"]], ap.codec, (x) => ap.codec = x)),
+            h("td", {}, select([[64, "64"], [96, "96"], [128, "128"], [192, "192"], [256, "256"], [384, "384"]], ap.bitrate_kbps, (x) => ap.bitrate_kbps = Number(x))),
+            h("td", {}, select([[2, "Stereo"], [1, "Mono"], [6, "5.1"], [0, "Keep source"]], ap.channels, (x) => ap.channels = Number(x))),
+            h("td", {}, h("button", {class: "btn small", onclick: async () => { try { await post("/api/audio-presets", ap); route(); } catch (e) { toast(e.message, true); } }}, "Add"))))))));
+}
+
+async function pageProfileEditor(idStr) {
+  await loadCfg();
+  const isNew = !idStr || idStr === "new";
+  const o = isNew ? {id: 0, name: "", mode: "transcode", speed: "low_latency", video: [{codec: "h264_nvenc", width: 1920, height: 1080, rc: "cbr", bitrate_kbps: 6000}, {codec: "h264_nvenc", width: 1280, height: 720, rc: "cbr", bitrate_kbps: 3000}],
+    keyframe_frames: 50, deinterlace: true, audio: [{codec: "aac", bitrate_kbps: 128}], audio_channels: 2, audio_sample_rate: 48000, audio_volume: 1} : CFG.profiles.find((p) => String(p.id) === idStr);
+  if (!o) throw new Error("Profile not found");
+  const p = JSON.parse(JSON.stringify(o));
+  const v = $("view"); const body = h("div", {class: "col", style: "display:flex;flex-direction:column;gap:24px;max-width:1000px"});
+  function draw() {
+    const hevc = (p.video[0]?.codec || "").includes("hevc");
+    const has = (k) => p.video.some((x) => x.height === VARIANTS[k][1]);
+    const a0 = p.audio[0] || (p.audio[0] = {codec: "aac", bitrate_kbps: 128});
+    body.replaceChildren(
+      h("section", {class: "card sect"}, h("h2", {}, "Profile"),
+        h("div", {class: "grid2"}, field("Name", txt(p.name, (x) => p.name = x, {placeholder: "Sports ladder"})),
+          field("Speed profile", select([["low_latency", "Low latency (recommended)"], ["balanced", "Balanced"], ["quality", "Best quality"]], p.speed || "low_latency", (x) => p.speed = x))),
+        h("div", {class: "grid2"},
+          field("Video codec", chips([["h264", "H.264"], ["hevc", "HEVC"]], (k) => (k === "hevc") === hevc, (k) => { p.video.forEach((x) => { x.codec = k === "hevc" ? "hevc_nvenc" : "h264_nvenc"; }); draw(); })),
+          field("Variants", chips(Object.keys(VARIANTS).map((k) => [k, k]), has, (k) => {
+            if (has(k)) { if (p.video.length > 1) p.video = p.video.filter((x) => x.height !== VARIANTS[k][1]); }
+            else p.video.push({codec: hevc ? "hevc_nvenc" : "h264_nvenc", width: VARIANTS[k][0], height: VARIANTS[k][1], rc: "cbr", bitrate_kbps: VARIANTS[k][hevc ? 3 : 2]});
+            p.video.sort((a, b) => b.height - a.height); draw();
+          }))),
+        h("div", {class: "grid4"}, p.video.map((x) => field(`${x.height}p bitrate (kbps)`, num(x.bitrate_kbps, (n) => x.bitrate_kbps = n, {min: 100, step: 100})))),
+        h("h3", {}, "Audio"),
+        h("div", {class: "grid3"},
+          field("Codec", chips([["aac", "AAC"], ["ac3", "AC3"], ["libmp3lame", "MP3"], ["copy", "Copy"]], (k) => a0.codec === k, (k) => { a0.codec = k; draw(); })),
+          field("Bitrate", select([[64, "64 kbps"], [96, "96 kbps"], [128, "128 kbps"], [192, "192 kbps"], [256, "256 kbps"], [384, "384 kbps"]], a0.bitrate_kbps, (x) => a0.bitrate_kbps = Number(x))),
+          field("Channels", select([[2, "Stereo"], [1, "Mono"], [6, "5.1"], [0, "Keep source"]], p.audio_channels || 0, (x) => p.audio_channels = Number(x))))),
+      profileAdvanced(p),
+      h("div", {class: "actions"}, h("a", {class: "btn", href: "#/profiles"}, "Cancel"),
+        h("button", {class: "btn primary", onclick: async () => { try { await post(isNew ? "/api/profiles" : "/api/profiles/" + p.id, p, isNew ? "POST" : "PUT"); toast("Profile saved"); location.hash = "#/profiles"; } catch (e) { toast(e.message, true); } }}, "Save profile")));
+  }
+  v.replaceChildren(h("div", {class: "head"}, h("div", {}, h("h1", {}, isNew ? "New profile" : p.name), h("div", {class: "mute small"}, "Every channel that uses this profile follows these settings.")), h("a", {href: "#/profiles"}, "Back to profiles")), body);
+  draw();
+}
+function profileAdvanced(p) {
+  const d = advanced({format_flags: [], limits: {}}, p, () => {}, () => {});
+  // keep only the profile-level part (video, overlay text, delogo, audio)
+  const sect = d.querySelector(".sect"); const kids = [...sect.children]; const cut = kids.findIndex((k) => k.tagName === "H3" && k.textContent === "Input");
+  kids.slice(cut).forEach((k) => k.remove());
+  d.querySelector("summary").textContent = "Advanced video and audio settings";
+  return d;
+}
+
+// ------------------------------------------------------------------ split
+async function pageSplit(params) {
+  await loadCfg();
+  const st = {url: params.get("url") || "", nic: params.get("nic") || "", mode: "copy", prefix: "", first: "udp://239.20.1.1:5000", step: "port", outNic: "", profile: (CFG.profiles.find((p) => p.mode !== "copy") || {}).id || 0, gpu: "auto", start: true};
+  let res = null, sel = new Set(), scanning = false;
+  const cards = (CFG.cards || []).filter((c) => c.ipv4);
+  const cardOpts = (empty) => [["", empty], ...cards.map((c) => [c.ipv4, `${c.name} · ${c.ipv4}${c.label ? " · " + c.label : ""}`])];
+  const v = $("view"); const top = h("section", {class: "card sect"}), list = h("section", {class: "card"}), foot = h("div", {class: "actions"});
+  v.replaceChildren(h("div", {class: "head"}, h("div", {}, h("h1", {}, "Split one stream into channels"), h("div", {class: "mute small"}, "Scan a multicast with many channels (MPTS), pick the ones you want, and the panel makes one channel each."))),
+    h("div", {class: "editor"}, h("div", {class: "col"}, top, list, foot),
+      h("div", {class: "sticky"}, h("section", {class: "card"}, h("h2", {}, "How the split works"), h("ol", {style: "margin:0;padding-left:20px;display:flex;flex-direction:column;gap:10px;color:var(--soft)"},
+        h("li", {}, "The panel reads the input for a few seconds and lists every channel (program) inside it."),
+        h("li", {}, "Each new channel takes only its own program, with its own video, audio and subtitles."),
+        h("li", {}, "In copy mode nothing is re-encoded, so picture and sound stay exactly as they arrived."),
+        h("li", {}, "Every channel is a normal channel afterwards. You can start, stop, edit or move each one on its own."))),
+        h("section", {class: "card"}, h("h2", {}, "Keeping the data clean"), h("p", {class: "soft", style: "margin:0"}, "The panel enlarges the network buffers and counts lost packets (MPEG-TS continuity errors) for every channel during the scan. A channel with lost packets shows an amber number, so you can fix the cable or receiver before viewers notice.")))));
+  function outAddr(i) {
+    try {
+      const u = st.first.replace(/^udp:\/\//, ""); const [ip, port] = [u.slice(0, u.lastIndexOf(":")), Number(u.slice(u.lastIndexOf(":") + 1))];
+      if (st.step === "ip") { const p = ip.split(".").map(Number); let n = ((p[0] << 24) >>> 0) + (p[1] << 16) + (p[2] << 8) + p[3] + i; return `udp://${[n >>> 24, (n >> 16) & 255, (n >> 8) & 255, n & 255].join(".")}:${port}`; }
+      return `udp://${ip}:${port + i}`;
+    } catch { return "?"; }
+  }
+  function drawTop() {
+    top.replaceChildren(h("h2", {}, "Input"),
+      h("div", {class: "grid2"}, field("Multicast / input address", txt(st.url, (x) => st.url = x, {placeholder: "udp://239.10.1.5:5000", class: "mono"})),
+        field("Read from card", select(cardOpts("Any card"), st.nic, (x) => st.nic = x))),
+      h("div", {class: "actions", style: "justify-content:flex-start"}, h("button", {class: "btn primary", disabled: scanning, onclick: doScan}, scanning ? "Scanning (about 10 s)..." : "Scan input")),
+      h("h2", {style: "margin-top:12px"}, "How should the new channels be made?"),
+      h("div", {class: "grid2"},
+        field("Processing", chips([["copy", "Copy to copy"], ["audio", "Video copy, audio AAC"], ["transcode", "GPU transcode"]], (k) => st.mode === k, (k) => { st.mode = k; drawTop(); }),
+          st.mode === "copy" ? "Recommended. No re-encoding, so no quality loss and almost no CPU." : ""),
+        field("Name prefix (optional)", txt(st.prefix, (x) => st.prefix = x, {placeholder: "Example: Cable-"}))),
+      st.mode === "transcode" ? h("div", {class: "grid2"}, field("Video profile", select(CFG.profiles.filter((p) => p.mode !== "copy" && p.mode !== "audio").map((p) => [p.id, p.name]), st.profile, (x) => st.profile = Number(x))),
+        field("GPU", select([["auto", "Auto"], ...(CFG.gpus || []).map((g) => [String(g.index), gpuShort(g.name)])], st.gpu, (x) => st.gpu = x))) : null,
+      h("div", {class: "grid2"}, field("First output address (UDP unicast or multicast)", txt(st.first, (x) => { st.first = x; drawList(); }, {class: "mono"})),
+        field("Address for the next channels", chips([["port", "Port +1 each"], ["ip", "IP +1 each"]], (k) => st.step === k, (k) => { st.step = k; drawTop(); drawList(); }),
+          st.step === "port" ? "Same IP for all, the port goes up by one for every channel." : "Same port for all, the last number of the IP goes up by one.")),
+      h("div", {class: "grid2"}, field("Send out through card", select(cardOpts("Default route"), st.outNic, (x) => st.outNic = x)), h("label", {}, "Protection", h("a", {href: "#/network", style: "padding-top:12px"}, "Network cards and protection"))));
+  }
+  function drawList() {
+    if (!res) { list.replaceChildren(h("h2", {}, "Channels found"), h("div", {class: "mute"}, "Scan an input to see its channels.")); foot.replaceChildren(); return; }
+    const order = res.programs.filter((p) => sel.has(p.program)).map((p) => p.program);
+    list.replaceChildren(h("div", {class: "head", style: "margin-bottom:16px"}, h("h2", {}, `Channels found (${res.programs.length})`),
+      h("div", {class: "row", style: "gap:8px"}, h("button", {class: "btn", onclick: () => { res.programs.forEach((p) => sel.add(p.program)); drawList(); }}, "Select all"), h("button", {class: "btn", onclick: () => { sel.clear(); drawList(); }}, "Select none"))),
+      h("div", {class: "tablewrap"}, h("table", {class: "t"}, h("thead", {}, h("tr", {}, ["Channel", "Program", "Video", "Audio", "Bitrate", "Lost packets", "Output address", "Import"].map((x) => h("th", {}, x)))),
+        h("tbody", {}, res.programs.map((p) => { const on = sel.has(p.program); const i = order.indexOf(p.program);
+          return h("tr", {}, h("td", {style: "color:#fff;font-weight:500"}, p.name || "-"), h("td", {class: "mono small"}, p.program), h("td", {}, p.video), h("td", {}, p.audio),
+            h("td", {}, p.kbps ? (p.kbps / 1000).toFixed(1) + " Mbps" : "-"), h("td", {}, h("span", {class: "pill " + (p.lost ? "warn" : "live")}, p.lost ? p.lost + " lost" : "0")),
+            h("td", {class: "mono small"}, on ? outAddr(i) : h("span", {class: "mute"}, "Not imported")),
+            h("td", {}, toggle(on, (x) => { x ? sel.add(p.program) : sel.delete(p.program); drawList(); })));
+        })))),
+      h("p", {class: "small mute"}, `Measured for ${res.seconds_measured} seconds.`));
+    foot.replaceChildren(h("span", {class: "mute"}, `${sel.size} of ${res.programs.length} channels selected`),
+      h("label", {style: "flex-direction:row;align-items:center;gap:8px"}, h("input", {type: "checkbox", checked: st.start, onchange: (e) => st.start = e.target.checked}), "Start them now"),
+      h("a", {class: "btn", href: "#/streams"}, "Cancel"),
+      h("button", {class: "btn primary", disabled: !sel.size, onclick: create}, `Create ${sel.size} channels`));
+  }
+  async function doScan() {
+    if (!st.url) return toast("Enter the input address", true);
+    scanning = true; drawTop();
+    try { res = await post("/api/scan", {url: st.url, nic: st.nic, seconds: 5}); sel = new Set(res.programs.filter((p) => p.video !== "No video" || true).map((p) => p.program)); }
+    catch (e) { toast(e.message, true); }
+    scanning = false; drawTop(); drawList();
+  }
+  async function create() {
+    const progs = res.programs.filter((p) => sel.has(p.program)).map((p) => ({program: p.program, name: p.name}));
+    try {
+      const r = await post("/api/split", {url: st.url, input_nic: st.nic, mode: st.mode, prefix: st.prefix, first_output: st.first, step: st.step, output_nic: st.outNic, profile_id: st.profile, gpu: st.gpu, programs: progs, start: st.start});
+      toast(`${r.created.length} channels created`); location.hash = "#/streams";
+    } catch (e) { toast(e.message, true); }
+  }
+  drawTop(); drawList();
+  if (st.url && params.get("scan") === "1") doScan();
+}
+
+// ------------------------------------------------------------------ network
+async function pageNetwork() {
+  let N = await api("/api/network");
+  const S = N.settings; S.cards = S.cards || {};
+  const v = $("view"); const tbody = h("tbody"), rules = h("pre", {class: "cmd"}), sw = h("div");
+  v.replaceChildren(h("div", {class: "head"}, h("div", {}, h("h1", {}, "Network cards and protection"), h("div", {class: "mute small"}, "Each stream is tied to one card. Streams and IGMP stay off your main network.")),
+      h("button", {class: "btn primary", onclick: save}, "Save")),
+    h("section", {class: "card"}, h("h2", {}, "Cards on this server"), h("div", {class: "tablewrap"}, h("table", {class: "t", style: "min-width:900px"},
+      h("thead", {}, h("tr", {}, ["Card", "Address", "Used for", "Label", "Link", "Traffic in", "Traffic out", "Protection"].map((x) => h("th", {}, x)))), tbody))),
+    h("section", {class: "card"}, h("h2", {}, "Keep streams and IGMP out of your main network"), sw),
+    h("section", {class: "card"}, h("h2", {}, "Firewall rules"), h("p", {class: "small mute", style: "margin-top:0"}, "Kept in tcpanel's own iptables chains (TCPANEL_IN / OUT / FWD). Rules of XUI, Astra or anything else are not touched. Applied by the tcpanel-netguard service a few seconds after Save."), rules));
+  function draw() {
+    tbody.replaceChildren(...N.cards.map((c) => {
+      const cs = S.cards[c.name] || (S.cards[c.name] = {role: "", label: ""});
+      const prot = cs.role === "main" ? (S.block_multicast_main ? ["Multicast blocked", "live"] : ["Not blocked", "warn"]) : cs.role === "input" ? ["Input only", "blue"] : cs.role === "output" ? ["Output only", "purple"] : ["-", ""];
+      return h("tr", {}, h("td", {style: "color:#fff;font-weight:500"}, c.name), h("td", {class: "mono small"}, (c.addresses || []).filter((a) => !a.includes(":")).join(", ") || "-"),
+        h("td", {}, select([["", "Not used"], ["main", "Main network and panel"], ["input", "FTA input (multicast in)"], ["output", "Output (direct cable)"]], cs.role, (x) => { cs.role = x; draw(); }, {style: "min-width:200px"})),
+        h("td", {}, txt(cs.label, (x) => cs.label = x, {placeholder: "e.g. cable to server A", style: "min-width:180px"})),
+        h("td", {}, c.speed_mbps ? (c.speed_mbps >= 1000 ? c.speed_mbps / 1000 + " Gbps" : c.speed_mbps + " Mbps") : (c.up ? "up" : "down")),
+        h("td", {}, mbps(c.rx_mbps)), h("td", {}, mbps(c.tx_mbps)), h("td", {}, h("span", {class: "pill " + prot[1]}, prot[0])));
+    }));
+    const row = (k, title, desc) => h("div", {class: "switchrow"}, h("div", {}, h("b", {}, title), h("p", {}, desc)), toggle(S[k], (x) => { S[k] = x; draw(); }));
+    sw.replaceChildren(
+      row("block_multicast_main", "Block multicast and IGMP on the main network card", "Nothing from the streams or from IGMP can leave or enter through the main card, so your office or customer network stays clean. Do not turn on if XUI or Astra read multicast on that card."),
+      row("no_forward_multicast", "Never pass multicast from one card to another", "The server only reads on the input card and writes on the output card you pick. It does not act as a router for multicast."),
+      row("ttl1", "TTL 1 on every output", "Output packets die at the first router, so they cannot travel further than the cable they are sent on. Always set by the panel on UDP outputs."),
+      row("tie_to_card", "Tie each stream to its card", "Every multicast input and output must name its card, so a stream can never use the wrong one."));
+    rules.textContent = (N.rules || []).map((r) => "iptables " + r.join(" ")).join("\n") || "(no rules)";
+  }
+  async function save() {
+    try { const r = await post("/api/network", S); N.rules = r.rules; draw(); toast("Saved. Firewall rules are applied in a few seconds."); } catch (e) { toast(e.message, true); }
+  }
+  draw();
+  timer = setInterval(async () => { try { const n = await api("/api/network"); N.cards = n.cards; draw(); } catch {} }, 4000);
+}
+
+// ------------------------------------------------------------------ logs
+async function pageLogs(params) {
+  await loadCfg();
+  const v = $("view"); const ev = h("div", {class: "events"}), logBox = h("pre", {class: "cmd", style: "max-height:600px"}, "Choose a stream.");
+  let sid = params.get("stream") || "";
+  v.replaceChildren(h("div", {class: "head"}, h("h1", {}, "Logs and events")),
+    h("div", {class: "row"},
+      h("section", {class: "card", style: "flex:1 1 380px"}, h("h2", {}, "Recent events"), ev),
+      h("section", {class: "card", style: "flex:2 1 520px"}, h("div", {class: "head", style: "margin-bottom:12px"}, h("h2", {}, "FFmpeg log"),
+        select([["", "Choose a stream"], ...CFG.streams.map((s) => [s.id, `${s.id} · ${s.name}`])], sid, (x) => { sid = x; refresh(); }, {style: "max-width:320px"})),
+        logBox, h("div", {class: "actions", style: "margin-top:12px"}, h("button", {class: "btn small", onclick: async () => { if (!sid) return; const r = await api(`/api/streams/${sid}/command`).catch((e) => ({preview: e.message})); dialog("FFmpeg command", h("pre", {}, r.preview)); }}, "Show command")))));
+  async function refresh() {
+    const e = await api("/api/events").catch(() => []);
+    ev.replaceChildren(...(e.length ? e.slice(0, 80).map((x) => h("div", {class: x.bad ? "bad" : ""}, h("time", {}, tm(x.time)), h("span", {}, x.text))) : [h("div", {class: "mute"}, "Nothing yet.")]));
+    if (sid) { const l = await api(`/api/streams/${sid}/log`).catch(() => null); logBox.textContent = (l || []).join("\n") || "(empty: stream not started yet)"; logBox.scrollTop = logBox.scrollHeight; }
+  }
+  await refresh(); timer = setInterval(refresh, 4000);
+}
+
+// ------------------------------------------------------------------ settings
+async function pageSettings() {
+  const s = await api("/api/settings");
+  const f = {username: s.username, email: s.email || "", panel_listen: s.panel_listen, stream_listen: s.stream_listen || "", current_password: "", new_password: "", confirm_password: ""};
+  const msg = h("p", {class: "small"}), tok = h("input", {value: s.api_token, readonly: true, class: "mono"});
+  const v = $("view");
+  v.replaceChildren(h("div", {class: "head"}, h("div", {}, h("h1", {}, "Settings"), h("div", {class: "mute small"}, "Login, ports and API token of this panel."))),
+    h("section", {class: "card sect", style: "max-width:760px"},
+      h("h2", {}, "Account"),
+      h("div", {class: "grid2"}, field("Username", txt(f.username, (x) => f.username = x)), field("Email", txt(f.email, (x) => f.email = x, {type: "email"}))),
+      h("div", {class: "grid2"}, field("New password", txt("", (x) => f.new_password = x, {type: "password", autocomplete: "new-password"}), "Leave empty to keep"),
+        field("Confirm new password", txt("", (x) => f.confirm_password = x, {type: "password", autocomplete: "new-password"}))),
+      h("h2", {style: "margin-top:8px"}, "Server ports"),
+      h("div", {class: "grid2"}, field("Panel address (IP:port)", txt(f.panel_listen, (x) => f.panel_listen = x, {class: "mono"}), "Panel and API. The panel moves there after Save."),
+        field("Stream address (IP:port)", txt(f.stream_listen, (x) => f.stream_listen = x, {class: "mono", placeholder: "empty = same as panel"}), "HLS, HTTP-TS, DASH ... for viewers.")),
+      h("h2", {style: "margin-top:8px"}, "API token"),
+      h("div", {class: "row", style: "gap:8px;flex-wrap:nowrap"}, tok, h("button", {class: "btn", onclick: async () => { if (!confirm("Make a new API token? Programs using the old one stop working.")) return; try { tok.value = (await post("/api/settings/token", {})).api_token; } catch (e) { toast(e.message, true); } }}, "New token")),
+      h("h2", {style: "margin-top:8px"}, "Confirm"),
+      field("Current password (needed to save)", txt("", (x) => f.current_password = x, {type: "password", autocomplete: "current-password"})),
+      h("div", {class: "actions"}, msg, h("button", {class: "btn primary", onclick: async () => {
+        msg.className = "small"; msg.textContent = "Saving...";
+        try {
+          const r = await post("/api/settings", f);
+          if (r.moved) { const url = `${location.protocol}//${location.hostname}:${r.panel_listen.split(":").pop()}/`; msg.textContent = `Saved. Moving to ${url}`; setTimeout(() => location.href = url, 2500); }
+          else if (r.relogin) { msg.textContent = "Saved. Please log in again."; setTimeout(showLogin, 1500); }
+          else msg.textContent = "Saved.";
+        } catch (e) { msg.className = "small err"; msg.textContent = e.message; }
+      }}, "Save"))));
+}
+
+// ------------------------------------------------------------------ updates + diagnostics
+async function pageUpdates() {
+  const v = $("view"); const upBox = h("div", {class: "sect"}), diagPre = h("pre", {class: "cmd", style: "max-height:520px"}, "Press Create report."), diagMsg = h("div");
+  let report = "";
+  v.replaceChildren(h("div", {class: "head"}, h("div", {}, h("h1", {}, "Updates and diagnostics"), h("div", {class: "mute small"}, "New versions come from your private GitHub repo. Reports help find errors fast."))),
+    h("section", {class: "card"}, h("h2", {}, "Updates"), upBox),
+    h("section", {class: "card sect"}, h("h2", {}, "Diagnostics report"),
+      h("p", {class: "small mute", style: "margin:0"}, "Collects versions, GPUs and driver, FFmpeg features, network cards, every channel with its last error, command and last log lines, and recent events. Passwords and tokens in addresses are replaced with ***."),
+      h("div", {class: "actions", style: "justify-content:flex-start"},
+        h("button", {class: "btn", onclick: async () => { diagPre.textContent = "Collecting..."; try { const r = await fetch("/api/diagnostics"); report = await r.text(); diagPre.textContent = report; } catch (e) { diagPre.textContent = e.message; } }}, "Create report"),
+        h("a", {class: "btn", href: "/api/diagnostics?download=1"}, "Download .txt"),
+        h("button", {class: "btn", onclick: async () => { try { await navigator.clipboard.writeText(report || await (await fetch("/api/diagnostics")).text()); toast("Report copied"); } catch { toast("Copy failed: use Download", true); } }}, "Copy"),
+        h("button", {class: "btn primary", onclick: async () => {
+          if (!confirm("Send the report to your private GitHub repo as an issue?")) return;
+          try { await post("/api/diagnostics/send", {}); diagMsg.replaceChildren(h("div", {class: "okbox"}, "Sending... the result shows in the Updates box above in a few seconds.")); setTimeout(loadUp, 4000); } catch (e) { toast(e.message, true); }
+        }}, "Send to GitHub")),
+      diagMsg, diagPre));
+  async function act(a) {
+    if (a === "install" && !confirm("Install the new version now? The panel restarts and running channels restart for a few seconds.")) return;
+    try { await post("/api/remote", {action: a}); toast(a === "install" ? "Installing..." : "Checking..."); } catch (e) { toast(e.message, true); }
+    setTimeout(loadUp, a === "install" ? 8000 : 3000);
+  }
+  async function loadUp() {
+    let r; try { r = await api("/api/remote"); } catch { return; }
+    const s = r.status;
+    upBox.replaceChildren(
+      h("div", {class: "grid3"}, stat("Running version", r.running || "?", ""), stat("Newest on GitHub", s.latest || "-", s.time && s.time !== "0001-01-01T00:00:00Z" ? "checked " + new Date(s.time).toLocaleString() : "not checked yet"),
+        stat("Repo", s.repo || "not set", s.configured ? "updates set up" : "run remote-setup on the server")),
+      !s.configured ? h("div", {class: "errbox"}, "Updates are not set up yet. On the server run: sudo tcpanel-agent remote-setup  (it asks for the GitHub repo and a read-only token)") : null,
+      s.message ? h("div", {class: s.state === "error" ? "errbox" : "okbox"}, s.message, s.diag_url ? h("span", {}, " ", h("a", {href: s.diag_url, target: "_blank", rel: "noopener"}, "Open issue")) : null) : null,
+      s.notes && s.update_available ? h("div", {}, h("div", {class: "small mute"}, "What is new in " + s.latest), h("pre", {class: "cmd", style: "max-height:220px"}, s.notes)) : null,
+      h("div", {class: "actions", style: "justify-content:flex-start"},
+        h("button", {class: "btn", onclick: () => act("check")}, "Check for update"),
+        h("button", {class: "btn primary", disabled: !(s.update_available), onclick: () => act("install")}, s.update_available ? `Install ${s.latest}` : "Install update")));
+  }
+  await loadUp(); timer = setInterval(loadUp, 5000);
+}
+
+(async () => { try { const r = await api("/api/me"); csrf = r.csrf; showApp(r.user); } catch { showLogin(); } })();

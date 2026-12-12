@@ -1,0 +1,118 @@
+# IPTV Transcoder Panel: handoff notes
+
+Paste this file into the new Claude chat (or Claude Code project) and say: "Continue this project from these notes."
+
+## About the person
+- Prefers replies in **Roman Urdu** (Urdu written in English letters) for this project.
+- Wants Claude to do the work: write code, set up, deploy. The person should only give instructions and approve.
+- Works from a phone a lot, so short answers with a clear next step are best.
+- Date of these notes: 2026-12-12 (updated after version 1 of the agent).
+
+## Goal
+Build an own IPTV streaming panel (like XUI.one / Xtream-style, with more advanced features) plus a separate, professional **GPU transcoder panel** (CRM-style) that also takes the streams in and sends them out to servers.
+
+Wishes for the wider IPTV panel (stated by the person):
+- Admin panel and stream servers are separate, so an attack cannot reach the main panel or the origin servers. Server IPs can be changed.
+- GPU transcoding, watch folder, EPG, fast zap time, load balancers, live 24/7, movies, series, catchup.
+- More than 100,000 concurrent viewers in the future.
+- Panel itself must be fast and hard to hack or steal.
+
+## Hardware and environment
+- Two GPUs on one server (confirmed with nvidia-smi): **GPU 0 = RTX 2070 SUPER** (Turing), **GPU 1 = GTX 1080 Ti** (Pascal). NVIDIA driver already installed.
+- The same server already runs the **XUI panel** and **Cesbo Astra**; tcpanel must not touch their ports. XAccel uses http 80 / rtmp 18880, primary interface 195.62.32.188 (eno49).
+- Several network cards. UDP goes card to card over **direct cables, no switch**, same network on both ends of a cable, multicast kept.
+- Already uses XUI.one's transcoder with hardware acceleration, and wants to replace it with an own system.
+- The input is **UDP multicast from FTA receivers**: one IP:port carries 15 to 50 channels (MPTS).
+- Ubuntu version: **20.04** (answered).
+
+## What the transcoder panel must do
+1. Inputs of every kind: UDP, UDP multicast, RTP, TCP, HTTP/HTTPS (TS), HLS (M3U8), DASH (MPD), RTMP/RTMPS, SRT, RTSP, RIST, file, capture card (SDI/HDMI). The panel **detects the type itself** from what is pasted; unclear http links are checked by a scan.
+2. **Scan** an input and list every channel (program) inside it, with video, audio and lost packets. The person ticks the ones to take.
+3. For each ticked channel choose: the card to read from, the card to send out through, and the output IP and port (first address, then +1 on port or +1 on IP).
+4. Four modes per channel:
+   - Copy to copy (no re-encode, no GPU)
+   - Video copy + audio change (only audio re-encoded, no GPU)
+   - Full GPU transcode (several variants such as 1080p, 720p, 480p, 360p, H.264 or HEVC)
+   - GPU transcode + logo (logo overlay on the GPU)
+5. Audio: codec (AAC, AC3, MP3), bitrate, channels, track choice.
+6. **Manual GPU choice per channel**: Auto, RTX 2070 SUPER (0), or GTX 1080 Ti (1).
+7. Low latency (NVENC low-latency preset, no B-frames, short GOP). Zero latency is not possible, 1 to 3 seconds is a fair target.
+8. Output formats: **all of the Flussonic list** (HLS, Embed, MSS, MPEG-TS, DASH, RTMP, RTSP, M4F, M4S, SHOUTcast, SRT, JPEG, MSE-LD, API). See docs/OUTPUTS.md for how each is covered.
+9. Splitting an MPTS must not damage data: use copy mode, one shared reader, and count lost packets per channel.
+
+## Decisions and advice given so far
+- Language: **Go** for the panel backend and the transcoder agent (single binary, easy to supervise processes). **Rust** only for a possible high-traffic edge relay / token-auth layer. Transcoding itself is FFmpeg + NVENC, so language does not change its speed. For 100k viewers the real limit is bandwidth (about 400 Gbps at 4 Mbps each), so many edge servers or a CDN are needed.
+- Architecture: panel (web UI + API + database) with an agent on every server. The agent runs FFmpeg processes, restarts them on a crash, reports status and GPU load, and picks the GPU the person chose.
+- Build FFmpeg commands as an **argument list, never a shell string** (prevents command injection).
+- Panel security: admin panel only behind VPN / Cloudflare Tunnel / IP allow-list, 2FA, argon2 password hashing, login rate limits, CSRF protection, mTLS or secret token between panel and agent, firewall closed by default, panel and stream servers on different networks, secrets in env files, backups, no cracked/nulled panels.
+- NVENC session limit on GeForce cards: the plan must not depend on it. Copy and audio-only modes use no encoder session. A community driver patch exists on GitHub; it changes NVIDIA's driver, it is the person's own risk, and it breaks on driver updates. Build the panel to work with and without it.
+- GPU filters: `scale_cuda` for resizing, `overlay_cuda` for the logo (needs an FFmpeg build with CUDA filters).
+- MPTS splitting: scan with ffprobe (`-show_programs`), then take each program with `-map 0:p:<id> -c copy`. TSDuck is a good alternative for demuxing. One reader should receive the multicast and share it locally, because 50 FFmpeg processes should not each read the network stream.
+- Multicast details: choose the card with `localaddr=` on the udp URL; set `ttl=1` on outputs; enlarge socket buffers (`fifo_size`, `buffer_size`, `overrun_nonfatal=1`, `net.core.rmem_max`); IGMP snooping is not needed on direct cables.
+- Keeping IGMP/multicast out of the main network: block multicast and IGMP on the management card with the firewall, do not forward multicast between cards, TTL 1 on outputs, bind every stream to a named card.
+- Example commands (preview only, the panel builds the real ones):
+  - Copy: `ffmpeg -i <input> -c copy -f mpegts udp://<ip>:<port>?pkt_size=1316`
+  - Audio change: `ffmpeg -i <input> -c:v copy -c:a aac -b:a 128k -f mpegts <output>`
+  - GPU: `ffmpeg -hwaccel cuda -hwaccel_output_format cuda -hwaccel_device N -i <input> -vf scale_cuda=1280:720 -c:v h264_nvenc -gpu N -preset p3 -tune ll -bf 0 -b:v 3000k -c:a aac -b:a 128k <output>`
+  - GPU + logo: add `-i logo.png -filter_complex "[0:v]scale_cuda=...[bg];[1:v]format=yuva420p,hwupload_cuda[lg];[bg][lg]overlay_cuda=x=main_w-overlay_w-24:y=24"`
+
+## UI mockup (done, sample data only)
+Built as a Claude Design canvas with 5 screens. Source files are in the `mockup` folder of the zip (`.dc.html` files plus `canvas.json`). The link of the original canvas works only in the first account, so ask the new Claude to rebuild it from these files, or use them as a written spec.
+
+| File | Screen |
+| --- | --- |
+| Main.dc.html | Dashboard: GPU cards (encoder, core, memory), stream table, output servers, events |
+| StreamEditor.dc.html | Add stream: one address box with auto-detected type, scan button, 4 modes, variants, GPU choice, audio, logo, output format, live FFmpeg preview |
+| SplitInput.dc.html | Split one multicast stream into channels: scan list, select, read-from card, send-out card, output address numbering |
+| Network.dc.html | Network cards table and 4 protection switches (multicast/IGMP blocked on main card, no forwarding, TTL 1, stream tied to card) |
+| Profiles.dc.html | Variant profiles, logo library, audio presets |
+
+Look: dark theme, green accent (#4ade80), Inter + Space Grotesk fonts, large touch targets. The person liked this design.
+
+## Open questions (ask the person)
+1. The person wrote "12 se 7 BCT" about resolutions and it was unclear. Probably a list of resolutions or bitrates. Ask again.
+2. Which network card does the FTA receiver send multicast to, and is that card input-only?
+3. Should every channel's output address be editable by hand later (yes in the real panel, not in the mockup)?
+4. The person shared XAccel stream/profile screenshots and the Flussonic output list; all their fields are now in the data model. Any more panels to copy from?
+
+## Next steps
+1. Get answers to the open questions.
+2. Build version 1 in Go: agent + FFmpeg command builder + GPU scheduler + channel supervisor (auto-restart) + scan/split of multicast streams.
+3. Build the panel (API, database, login with 2FA, the screens above).
+4. Test with the two GPUs, then deploy to the server and set up the firewall and network protection rules.
+5. Later: the wider IPTV panel (users, packages, EPG, movies and series, catchup, load balancers, separate stream servers).
+
+## Progress (2026-12-12)
+- Version 1 of the Go agent is written and tested (CPU test with real FFmpeg; GPU path not yet run on the real cards).
+- Data model copies every XAccel stream/profile field (video/audio encoders with + variants, preset, profile, level, fps, keyframe, deinterlace, pixel format, aspect, overlay image with x/y/opacity, overlay text, delogo, audio channels/sample rate/volume, subtitle map/copy, PID/service fields, colour, limits, EPG id, logo, offline video, outputs).
+- Not done yet: timeshift/catchup, sleep/restart/stop schedules (fields exist), computer-vision delogo, memory limit, offline video, retrying one failed output, the web panel itself (login, 2FA, database, screens), TSDuck lost-packet counting in scan.
+- Next: run deploy/build-ffmpeg-ubuntu20.sh on the server, then `tcpanel-agent -print <id>` and a first real channel on each GPU.
+
+## Progress (2026-12-12, second step)
+- Phase 1 focus: transcoder only.
+- Added web panel with login (PBKDF2-SHA256), sessions, CSRF, login lock, Settings page (username, password, email, panel port, stream port, API token) like XAccel's Account/Server settings. Port changes apply without stopping channels.
+- Added deploy/install.sh: asks panel IP, port (checks it is free; XUI/Astra ports listed), optional stream port, username, password; builds FFmpeg if missing; installs systemd service.
+- CLI: `tcpanel-agent set|passwd|show` + `systemctl reload tcpanel-agent`.
+- Next: person runs install.sh on the server; then build the stream editor and profile pages in the panel (today channels are edited in /etc/tcpanel/config.json).
+
+## Progress (2026-12-12, third step: v3)
+- The person wants the real panel to look and work like the 5-screen mockup (they sent Transcoder_Panel_UI.html). Done: sidebar layout, Dashboard, Streams, Add/Edit stream, Profiles/logos/audio, Split input, Network cards + protection, Logs, Settings.
+- Channels are now edited in the panel and saved to /var/lib/tcpanel/config.json (seeded once from /etc/tcpanel/config.json). Saving a running channel restarts only that channel.
+- Scan counts lost packets (MPEG-TS continuity errors) and bitrate per program by reading the input for 5 s.
+- Network protection: tcpanel-netguard.path/.service (root) rebuild only the TCPANEL_IN/OUT/FWD iptables chains when the panel saves network.json.
+- deploy/update.sh upgrades v2 -> v3 keeping settings (backup in /var/lib/tcpanel/backup-*).
+- Not done yet: 2FA, one shared multicast reader for split channels (each channel joins the group itself today), edge/output servers concept, timeshift/catchup, schedules.
+
+## Progress (2026-12-12, v4)
+- Person asked: inputs like XAccel (Input #1/#2/#3 with the active one ticked, expandable row with CPU, memory, GPU DEC/SM/ENC, graphics memory, input and output stream lines). Done: click a row on Streams/Dashboard.
+  - Stats: /proc/<pid>/stat + /io (CPU %, RSS, rchar/wchar as input/output traffic), nvidia-smi pmon per PID; FFmpeg now runs with -loglevel info and the start-up dump is parsed (HLS "Opening ..." noise filtered).
+  - Editor: any number of inputs; failover after 3 quick failures to the next one.
+- Person said the logo channel does not transcode. Added: logo file must exist (clear error), FFmpeg capability check at start (NVENC + scale_cuda/overlay_cuda/yadif_cuda + libfdk_aac); dashboard banner when missing; GPU channels fall back to CPU and libfdk_aac to aac when unsupported. Waiting for the real FFmpeg log from the server to find the exact cause.
+- v5: the error box shows the real FFmpeg error lines instead of 'exit status N'.
+
+## Progress (2026-12-12, v6): GitHub updates + diagnostics
+- Person agreed: updates through GitHub with an Update button, a diagnostics tool, and Claude in Chrome so Claude can look at the panel.
+- Panel page "Updates, diagnostics": running/newest version, Check for update, Install; diagnostics report (redacted) with Create / Download / Copy / Send to GitHub (as an issue).
+- Root helper: `tcpanel-agent remote` via tcpanel-remote.path watching /var/lib/tcpanel/remote/request (panel only writes check/install/diag). Token + repo in /etc/tcpanel/update.env (root 0600) set by `sudo tcpanel-agent remote-setup`. Install checks the .sha256 of the release and that the binary prints the release tag on `version`, backs up the old binary to /var/lib/tcpanel-remote/backup, then restarts tcpanel-agent.
+- Release format for Claude to publish: tag vN, assets `tcpanel-agent-linux-amd64` (built with -X main.version=vN) and `tcpanel-agent-linux-amd64.sha256`.
+- Waiting for the person: connect GitHub in claude.ai, create a private repo, make a fine-grained token (that repo only: Contents read, Issues read+write), install Claude in Chrome.

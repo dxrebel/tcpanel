@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Transcode Panel</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Space+Grotesk:wght@500;600&family=JetBrains+Mono:wght@400;500&display=swap">
+<link rel="stylesheet" href="app.css">
+</head><body>
+<section id="login" class="loginwrap hidden">
+  <form id="loginForm" class="card loginbox">
+    <div class="brand"><svg width="28" height="28" viewBox="0 0 28 28"><rect x="1" y="1" width="26" height="26" rx="7" fill="#4ade80"/><path d="M8 19V13M14 19V9M20 19V15" stroke="#06210f" stroke-width="2.4" stroke-linecap="round"/></svg>Transcode Panel</div>
+    <label>Username<input id="lu" autocomplete="username" required></label>
+    <label>Password<input id="lp" type="password" autocomplete="current-password" required></label>
+    <button class="btn primary" type="submit">Login</button>
+    <p id="loginErr" class="err"></p>
+  </form>
+</section>
+<div id="app" class="shell hidden">
+  <aside class="side">
+    <div class="brand"><svg width="28" height="28" viewBox="0 0 28 28"><rect x="1" y="1" width="26" height="26" rx="7" fill="#4ade80"/><path d="M8 19V13M14 19V9M20 19V15" stroke="#06210f" stroke-width="2.4" stroke-linecap="round"/></svg>Transcode Panel</div>
+    <button id="menuBtn" class="btn small menubtn" type="button">Menu</button>
+    <nav id="nav">
+      <a href="#/dashboard" data-r="dashboard">Dashboard</a>
+      <a href="#/streams" data-r="streams">Streams</a>
+      <a href="#/stream/new" data-r="stream">Add stream</a>
+      <a href="#/split" data-r="split">Split input</a>
+      <a href="#/profiles" data-r="profiles">Profiles, logos, audio</a>
+      <a href="#/network" data-r="network">Network cards</a>
+      <a href="#/logs" data-r="logs">Logs and events</a>
+      <a href="#/updates" data-r="updates">Updates, diagnostics</a>
+      <a href="#/settings" data-r="settings">Settings</a>
+    </nav>
+    <div class="sidefoot"><span><span id="whoami">admin</span><br><span id="ver" class="small mute"></span></span><button id="logout" class="btn small" type="button">Logout</button></div>
+  </aside>
+  <main id="view" class="main"></main>
+</div>
+<div id="toast" class="toast hidden"></div>
+<dialog id="dlg"><div class="dlghead"><b id="dlgTitle"></b><button id="dlgClose" class="btn small" type="button">Close</button></div><div id="dlgBody" class="dlgbody"></div></dialog>
+<script src="app.js"></script>
+</body></html>

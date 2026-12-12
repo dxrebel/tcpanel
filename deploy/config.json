@@ -1,0 +1,73 @@
+{
+  "profiles": [
+    {
+      "id": 1, "name": "Hd_720", "mode": "transcode_logo",
+      "video_sync": "auto",
+      "video": [ { "codec": "h264_nvenc", "width": 1280, "height": 720, "rc": "cbr", "bitrate_kbps": 2200 } ],
+      "preset": "superfast", "video_profile": "main", "video_level": "auto",
+      "frame_rate": 25, "keyframe_frames": 50, "low_latency": true,
+      "deinterlace": true, "pixel_format": "auto", "aspect_ratio": "auto",
+      "overlay": { "image": "/var/lib/tcpanel/logos/ten1.png", "x": "W-w-24", "y": "24", "opacity": 1.0 },
+      "overlay_text": { "text": "CM", "x": 100, "y": 100, "font_size": 28, "color": "white" },
+      "audio": [ { "codec": "aac", "bitrate_kbps": 128 } ],
+      "audio_channels": 2, "audio_sample_rate": 44100, "audio_volume": 1.0,
+      "subtitle_copy": true
+    },
+    {
+      "id": 2, "name": "ABR_1080_720_480", "mode": "transcode",
+      "video": [
+        { "codec": "h264_nvenc", "width": 1920, "height": 1080, "rc": "cbr", "bitrate_kbps": 5000 },
+        { "codec": "h264_nvenc", "width": 1280, "height": 720,  "rc": "cbr", "bitrate_kbps": 2500 },
+        { "codec": "h264_nvenc", "width": 854,  "height": 480,  "rc": "cbr", "bitrate_kbps": 1200 }
+      ],
+      "preset": "p3", "video_profile": "high", "frame_rate": 25, "keyframe_frames": 50, "low_latency": true,
+      "deinterlace": true,
+      "audio": [ { "codec": "aac", "bitrate_kbps": 128 } ], "audio_channels": 2, "audio_sample_rate": 48000
+    },
+    { "id": 3, "name": "Copy", "mode": "copy" },
+    { "id": 4, "name": "Copy_AudioAAC", "mode": "audio",
+      "audio": [ { "codec": "aac", "bitrate_kbps": 128 } ], "audio_channels": 2, "audio_sample_rate": 48000 }
+  ],
+  "streams": [
+    {
+      "id": 1, "name": "ten1 hd", "bouquets": ["all"], "enabled": false,
+      "sources": ["http://127.0.0.1/stream/2/index.m3u8"],
+      "format_flags": ["genpts", "discardcorrupt"],
+      "profile_id": 1, "gpu": "auto",
+      "video_map": "v:best", "audio_map": "a", "subtitle_map": "s:0?",
+      "service_id": 1, "service_name": "TEN1 HD", "service_provider": "MyNet",
+      "limits": { "min_speed": 0.9, "error_max": 50 },
+      "outputs": [
+        { "type": "hls", "variant": 0, "seconds": 2, "list": 5 },
+        { "type": "http_ts", "variant": 0 },
+        { "type": "jpeg", "seconds": 10 }
+      ]
+    },
+    {
+      "id": 2, "name": "Sport ABR (from FTA multicast, program 101)", "enabled": false,
+      "sources": ["udp://@239.1.1.10:1234"], "input_nic": "10.10.1.2", "program": 101,
+      "profile_id": 2, "gpu": "1",
+      "service_id": 2, "service_name": "SPORT", "service_type": "advanced_codec_digital_hdtv",
+      "outputs": [
+        { "type": "udp", "url": "udp://239.2.2.1:5000", "nic": "10.20.1.2", "variant": 1 },
+        { "type": "hls", "variant": -1, "seconds": 2, "list": 6 },
+        { "type": "hls_fmp4", "variant": -1 },
+        { "type": "dash", "variant": -1 },
+        { "type": "mss", "variant": -1 },
+        { "type": "http_ts", "variant": -1 },
+        { "type": "srt", "url": "srt://203.0.113.10:9002?mode=caller&latency=200000", "variant": 1 },
+        { "type": "rtmp", "url": "rtmp://127.0.0.1/live/sport", "variant": 1 },
+        { "type": "rtsp", "url": "rtsp://127.0.0.1:8554/sport", "variant": 1 },
+        { "type": "icecast", "url": "icecast://source:CHANGE_ME@127.0.0.1:8000/sport.mp3" },
+        { "type": "jpeg", "seconds": 10 }
+      ]
+    },
+    {
+      "id": 3, "name": "News copy (MPTS split)", "enabled": false,
+      "sources": ["udp://@239.1.1.10:1234"], "input_nic": "10.10.1.2", "program": 102,
+      "profile_id": 3,
+      "outputs": [ { "type": "udp", "url": "udp://239.2.2.2:5000", "nic": "10.20.1.2" },
+                   { "type": "hls" }, { "type": "http_ts" } ]
+    }
+  ]
+}

@@ -1,0 +1,255 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Split input</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Space+Grotesk:wght@500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#0e1116}
+a{color:#7cc4ff}a:hover{color:#b3dcff}
+.card{box-sizing:border-box;padding:20px;background:#151a22;border:1px solid #232b37;border-radius:12px;display:flex;flex-direction:column;gap:16px}
+.card h2{margin:0;font-size:16px;font-weight:600;color:#fff}
+.row{display:flex;flex-wrap:wrap;gap:16px}
+.fld{flex:1 1 240px;min-width:0;display:flex;flex-direction:column;gap:6px;font-size:12px;color:#b6beca}
+.in{box-sizing:border-box;width:100%;min-height:44px;padding:0 12px;border-radius:8px;border:1px solid #2f3846;background:#0e1116;color:#e6eaf0;font:inherit;font-size:14px}
+.chips{display:flex;flex-wrap:wrap;gap:8px}
+.chip{min-height:44px;padding:0 14px;border-radius:8px;font:inherit;font-size:14px;cursor:pointer}
+.hint{font-size:12px;color:#98a2b3}
+.t{width:100%;min-width:940px;border-collapse:separate;border-spacing:0;overflow:clip;border:1px solid #232b37;border-radius:8px}
+.t th{padding:12px 16px;text-align:left;font-size:12px;font-weight:500;color:#98a2b3;background:#121820;border-bottom:1px solid #232b37}
+.t td{padding:10px 16px;border-bottom:1px solid #1d2430;vertical-align:middle}
+.t tbody tr:last-child td{border-bottom:0}
+.t tbody tr:last-child th{border-bottom:0}
+</style>
+</helmet>
+<div style="min-height:100vh;background:#0e1116;color:#e6eaf0;font-family:Inter,system-ui,sans-serif;font-size:14px;line-height:1.5">
+
+<header style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;padding:14px 32px;background:#0b0e13;border-bottom:1px solid #1d2430">
+<div style="display:flex;align-items:center;gap:10px">
+<svg width="28" height="28" viewBox="0 0 28 28" fill="none" aria-hidden="true"><rect x="1" y="1" width="26" height="26" rx="7" fill="#4ade80"/><path d="M8 19V13M14 19V9M20 19V15" stroke="#06210f" stroke-width="2.4" stroke-linecap="round"/></svg>
+<span style="font-family:'Space Grotesk',Inter,sans-serif;font-weight:600;font-size:17px;color:#fff">Transcode Panel</span>
+<span style="color:#98a2b3;margin-left:8px">Streams / New stream / Split input</span>
+</div>
+<a href="StreamEditor.dc.html" style="display:inline-flex;align-items:center;min-height:44px;padding:0 4px">Back to new stream</a>
+</header>
+
+<div style="box-sizing:border-box;padding:28px 32px;display:flex;flex-direction:column;gap:24px">
+
+<div>
+<h1 style="margin:0;font-family:'Space Grotesk',Inter,sans-serif;font-size:28px;font-weight:600;color:#fff">Split one stream into channels</h1>
+<div style="color:#98a2b3;font-size:13px">The scan of udp://239.10.1.5:5000 found 46 channels inside one stream. Pick the ones you want. Sample data.</div>
+</div>
+
+<div style="display:flex;flex-wrap:wrap;gap:24px;align-items:flex-start">
+
+<div style="flex:999 1 560px;min-width:0;display:flex;flex-direction:column;gap:24px">
+
+<section class="card">
+<h2>How should the new channels be made?</h2>
+<div class="row">
+<div class="fld">
+<span>Processing</span>
+<div class="chips">
+<sc-for list="{{modeOpts}}" as="o" hint-placeholder-count="3">
+<button type="button" class="chip" aria-pressed="{{o.pressed}}" onClick="{{o.pick}}" style="margin:0;{{o.style}}">{{o.label}}</button>
+</sc-for>
+</div>
+<span class="hint">{{modeHint}}</span>
+</div>
+<label class="fld">Name prefix (optional)
+<input class="in" type="text" placeholder="Example: Cable-">
+</label>
+</div>
+<div class="row">
+<label class="fld">First output address (UDP unicast or multicast)
+<input class="in" type="text" placeholder="udp://239.20.1.1:5000" onInput="{{onBase}}">
+</label>
+<div class="fld">
+<span>Address for the next channels</span>
+<div class="chips">
+<sc-for list="{{numOpts}}" as="o" hint-placeholder-count="2">
+<button type="button" class="chip" aria-pressed="{{o.pressed}}" onClick="{{o.pick}}" style="margin:0;{{o.style}}">{{o.label}}</button>
+</sc-for>
+</div>
+<span class="hint">{{numHint}}</span>
+</div>
+</div>
+<div class="row">
+<label class="fld">Read from card
+<select class="in"><option>eth1 · 10.0.1.2 · FTA input</option><option>eth2 · 10.0.2.2 · Output A</option><option>eth3 · 10.0.3.2 · Output B</option></select>
+</label>
+<label class="fld">Send out through card
+<select class="in"><option>eth2 · 10.0.2.2 · Output A, direct cable</option><option>eth3 · 10.0.3.2 · Output B, direct cable</option></select>
+</label>
+<div class="fld">
+<span>Protection</span>
+<a href="Network.dc.html" style="display:inline-flex;align-items:center;min-height:44px">Network cards and protection</a>
+</div>
+</div>
+</section>
+
+<section class="card">
+<div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px">
+<h2>Channels found</h2>
+<div class="chips">
+<button type="button" class="chip" onClick="{{selectAll}}" style="margin:0;background:#151a22;border:1px solid #2f3846;color:#e6eaf0">Select all</button>
+<button type="button" class="chip" onClick="{{selectNone}}" style="margin:0;background:#151a22;border:1px solid #2f3846;color:#e6eaf0">Select none</button>
+</div>
+</div>
+<div style="overflow-x:auto">
+<table class="t">
+<thead>
+<tr>
+<th scope="col" style="width:19%">Channel</th>
+<th scope="col" style="width:8%">Program</th>
+<th scope="col" style="width:14%">Video</th>
+<th scope="col" style="width:13%">Audio</th>
+<th scope="col" style="width:9%">Bitrate</th>
+<th scope="col" style="width:9%">Lost packets</th>
+<th scope="col" style="width:19%">Output address</th>
+<th scope="col" style="width:9%">Import</th>
+</tr>
+</thead>
+<tbody>
+<sc-for list="{{rows}}" as="r" hint-placeholder-count="8">
+<tr>
+<th scope="row" style="padding:10px 16px;text-align:left;font-weight:500;color:#fff;background:transparent;border-bottom:1px solid #1d2430;font-size:14px">{{r.name}}</th>
+<td><span style="font-family:'JetBrains Mono',monospace;font-size:12px;color:#b6beca">{{r.pid}}</span></td>
+<td>{{r.video}}</td>
+<td>{{r.audio}}</td>
+<td>{{r.br}}</td>
+<td><span style="padding:3px 10px;border-radius:999px;font-size:12px;white-space:nowrap;{{r.errStyle}}">{{r.err}}</span></td>
+<td><span style="font-family:'JetBrains Mono',monospace;font-size:12px;{{r.outStyle}}">{{r.out}}</span></td>
+<td><button type="button" aria-pressed="{{r.on}}" onClick="{{r.toggle}}" style="min-height:44px;min-width:64px;padding:0 12px;border-radius:8px;font:inherit;font-size:13px;cursor:pointer;{{r.btnStyle}}">{{r.btnLabel}}</button></td>
+</tr>
+</sc-for>
+</tbody>
+</table>
+</div>
+<div class="hint">Showing 8 of 46. The other 38 work the same way and follow the Select all and Select none buttons.</div>
+</section>
+
+<div style="display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:flex-end">
+<span style="color:#98a2b3">{{countText}}</span>
+<a href="StreamEditor.dc.html" style="display:inline-flex;align-items:center;min-height:44px;padding:0 18px;border-radius:10px;border:1px solid #2f3846;color:#e6eaf0;text-decoration:none;box-sizing:border-box">Cancel</a>
+<button type="button" style="min-height:44px;padding:0 22px;border-radius:10px;border:0;background:#4ade80;color:#06210f;font:inherit;font-weight:600;cursor:pointer">{{createText}}</button>
+</div>
+
+</div>
+
+<aside style="flex:1 1 340px;min-width:0;display:flex;flex-direction:column;gap:24px">
+<section class="card">
+<h2>How the split works</h2>
+<ol style="margin:0;padding:0 0 0 20px;display:flex;flex-direction:column;gap:10px;color:#e6eaf0">
+<li>One reader joins the multicast group of your receiver, takes the incoming stream and shares it on this server, so the source is read only once.</li>
+<li>Each new channel picks only its own program, with its own video, audio and subtitles.</li>
+<li>In copy mode nothing is re-encoded, so picture and sound stay exactly as they arrived.</li>
+<li>Every channel is a normal channel afterwards. You can start, stop, move or send each one to a server on its own.</li>
+</ol>
+</section>
+<section class="card">
+<h2>Keeping the data clean</h2>
+<div style="color:#b6beca">The panel enlarges the network buffers for a big stream like this and counts lost packets for every channel. A channel with lost packets shows an amber number in the table, so you can fix the network before viewers notice.</div>
+</section>
+</aside>
+
+</div>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":1100}}'>
+class Component extends DCLogic {
+constructor(props) {
+  super(props);
+  this.state = {
+    sel: { p101: true, p102: true, p103: true, p104: true, p105: true, p106: true, p107: false, p108: true },
+    rest: true,
+    mode: 'copy',
+    base: '',
+    num: 'port'
+  };
+}
+renderVals() {
+  const s = this.state;
+  const SEL = 'background:#12341f;border:1px solid #4ade80;color:#e6fff0';
+  const UNS = 'background:#0e1116;border:1px solid #2f3846;color:#d3d9e2';
+  const PROGS = [
+    { id: 'p101', pid: '101', name: 'Sports 1 HD', video: 'H.264 1080i', audio: 'AAC stereo', br: '6.4 Mbps', err: 0 },
+    { id: 'p102', pid: '102', name: 'Sports 2 HD', video: 'H.264 1080i', audio: 'AAC stereo', br: '5.9 Mbps', err: 0 },
+    { id: 'p103', pid: '103', name: 'News 24', video: 'H.264 720p', audio: 'AC3 stereo', br: '3.1 Mbps', err: 0 },
+    { id: 'p104', pid: '104', name: 'Movies 1', video: 'HEVC 1080p', audio: 'AC3 5.1', br: '7.8 Mbps', err: 0 },
+    { id: 'p105', pid: '105', name: 'Kids HD', video: 'H.264 720p', audio: 'AAC stereo', br: '2.9 Mbps', err: 0 },
+    { id: 'p106', pid: '106', name: 'Music TV', video: 'H.264 576i', audio: 'MP2 stereo', br: '2.2 Mbps', err: 12 },
+    { id: 'p107', pid: '107', name: 'Docs Channel', video: 'H.264 1080i', audio: 'AAC, 2 tracks', br: '4.6 Mbps', err: 0 },
+    { id: 'p108', pid: '108', name: 'Radio 1', video: 'No video', audio: 'AAC stereo', br: '0.1 Mbps', err: 0 }
+  ];
+  const MODES = [
+    { id: 'copy', label: 'Copy to copy', hint: 'Recommended. No re-encoding, so there is no quality loss and almost no CPU use.' },
+    { id: 'audio', label: 'Video copy, audio AAC', hint: 'Video stays untouched. Only the audio is changed to AAC.' },
+    { id: 'gpu', label: 'GPU transcode', hint: 'Every channel is re-encoded on a card you choose later. Uses the encoder.' }
+  ];
+  const modeOpts = MODES.map((m) => ({
+    label: m.label,
+    pressed: m.id === s.mode,
+    style: m.id === s.mode ? SEL : UNS,
+    pick: () => this.setState({ mode: m.id })
+  }));
+  const modeHint = MODES.filter((m) => m.id === s.mode)[0].hint;
+  const NUMS = [{ id: 'port', label: 'Port +1 each' }, { id: 'ip', label: 'IP +1 each' }];
+  const numOpts = NUMS.map((o) => ({
+    label: o.label,
+    pressed: o.id === s.num,
+    style: o.id === s.num ? SEL : UNS,
+    pick: () => this.setState({ num: o.id })
+  }));
+  const numHint = s.num === 'port'
+    ? 'Same IP for all, the port goes up by one for every channel.'
+    : 'Same port for all, the last number of the IP goes up by one for every channel.';
+  const mt = /^udp:\/\/(\d+)\.(\d+)\.(\d+)\.(\d+):(\d+)/i.exec((s.base || '').trim());
+  const b = mt ? [Number(mt[1]), Number(mt[2]), Number(mt[3]), Number(mt[4]), Number(mt[5])] : [239, 20, 1, 1, 5000];
+  let n = 0;
+  const rows = PROGS.map((p) => {
+    const on = !!s.sel[p.id];
+    let out = 'Not imported';
+    if (on) {
+      const last = s.num === 'ip' ? b[3] + n : b[3];
+      const port = s.num === 'port' ? b[4] + n : b[4];
+      out = 'udp://' + b[0] + '.' + b[1] + '.' + b[2] + '.' + last + ':' + port;
+      n += 1;
+    }
+    return {
+      out: out,
+      outStyle: on ? 'color:#b6beca' : 'color:#98a2b3',
+      name: p.name, pid: p.pid, video: p.video, audio: p.audio, br: p.br,
+      err: p.err === 0 ? '0' : p.err + ' lost',
+      errStyle: p.err === 0 ? 'background:#12341f;color:#86efac' : 'background:#3a2d0c;color:#fcd34d',
+      on: on,
+      btnLabel: on ? 'On' : 'Off',
+      btnStyle: on ? SEL : UNS,
+      toggle: () => this.setState({ sel: Object.assign({}, s.sel, { [p.id]: !s.sel[p.id] }) })
+    };
+  });
+  const shown = PROGS.filter((p) => s.sel[p.id]).length;
+  const count = shown + (s.rest ? 38 : 0);
+  const all = {};
+  const none = {};
+  PROGS.forEach((p) => { all[p.id] = true; none[p.id] = false; });
+  return {
+    modeOpts, modeHint, rows, numOpts, numHint,
+    onBase: (e) => this.setState({ base: e.target.value }),
+    selectAll: () => this.setState({ sel: all, rest: true }),
+    selectNone: () => this.setState({ sel: none, rest: false }),
+    countText: count + ' of 46 channels selected',
+    createText: 'Create ' + count + ' channels'
+  };
+}
+}
+</script>
+</body>
+</html>

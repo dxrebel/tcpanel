@@ -1,0 +1,9 @@
+[Unit]
+Description=Run tcpanel-remote when the panel asks for an update or sends a report
+
+[Path]
+PathChanged=/var/lib/tcpanel/remote/request
+Unit=tcpanel-remote.service
+
+[Install]
+WantedBy=multi-user.target

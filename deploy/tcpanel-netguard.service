@@ -1,0 +1,10 @@
+[Unit]
+Description=tcpanel network protection (own iptables chains only)
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/tcpanel-agent netguard -settings /var/lib/tcpanel/network.json
+
+[Install]
+WantedBy=multi-user.target

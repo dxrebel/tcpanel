@@ -1,0 +1,60 @@
+package ffcmd
+
+import (
+	"os/exec"
+	"strings"
+	"sync"
+)
+
+// Caps says what the FFmpeg binary can do (checked once at start).
+type Caps struct {
+	Path        string `json:"path"`
+	Found       bool   `json:"found"`
+	Version     string `json:"version"`
+	NVENC       bool   `json:"nvenc"`        // h264_nvenc
+	HEVCNVENC   bool   `json:"hevc_nvenc"`   // hevc_nvenc
+	CUDAFilters bool   `json:"cuda_filters"` // scale_cuda + overlay_cuda + yadif_cuda
+	FDKAAC      bool   `json:"libfdk_aac"`
+	Problem     string `json:"problem,omitempty"`
+}
+
+var (
+	capsMu sync.Mutex
+	caps   = map[string]Caps{}
+)
+
+// Probe runs "ffmpeg -version / -encoders / -filters" once per path.
+func Probe(path string) Caps {
+	capsMu.Lock()
+	defer capsMu.Unlock()
+	if c, ok := caps[path]; ok {
+		return c
+	}
+	c := Caps{Path: path}
+	v, err := exec.Command(path, "-hide_banner", "-version").Output()
+	if err != nil {
+		c.Problem = "FFmpeg not found at " + path + ". Run deploy/build-ffmpeg-ubuntu20.sh on the server."
+		caps[path] = c
+		return c
+	}
+	c.Found = true
+	c.Version = strings.TrimSpace(strings.SplitN(string(v), "\n", 2)[0])
+	enc, _ := exec.Command(path, "-hide_banner", "-encoders").Output()
+	fil, _ := exec.Command(path, "-hide_banner", "-filters").Output()
+	e, f := string(enc), string(fil)
+	c.NVENC = strings.Contains(e, " h264_nvenc ")
+	c.HEVCNVENC = strings.Contains(e, " hevc_nvenc ")
+	c.FDKAAC = strings.Contains(e, " libfdk_aac ")
+	c.CUDAFilters = strings.Contains(f, " scale_cuda ") && strings.Contains(f, " overlay_cuda ") && strings.Contains(f, " yadif_cuda ")
+	switch {
+	case !c.NVENC:
+		c.Problem = "This FFmpeg has no NVENC (h264_nvenc). GPU channels run on the CPU. Build ours with deploy/build-ffmpeg-ubuntu20.sh."
+	case !c.CUDAFilters:
+		c.Problem = "This FFmpeg has NVENC but no CUDA filters (scale_cuda, overlay_cuda, yadif_cuda). GPU channels run on the CPU. Build ours with deploy/build-ffmpeg-ubuntu20.sh."
+	}
+	caps[path] = c
+	return c
+}
+
+// GPUUsable is true when FFmpeg can do the full GPU path.
+func (c Caps) GPUUsable() bool { return c.Found && c.NVENC && c.CUDAFilters }

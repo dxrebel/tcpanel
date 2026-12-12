@@ -1,0 +1,625 @@
+// Package supervisor runs one FFmpeg process per channel, restarts it when
+// it dies or gets slow, and switches to the next source URL on repeated failure.
+package supervisor
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"tcpanel/internal/ffcmd"
+	"tcpanel/internal/model"
+)
+
+type State string
+
+const (
+	Stopped  State = "stopped"
+	Starting State = "starting"
+	Running  State = "running"
+	Backoff  State = "restarting"
+	Failed   State = "error"
+)
+
+type Status struct {
+	ID        int       `json:"id"`
+	Name      string    `json:"name"`
+	State     State     `json:"state"`
+	GPU       int       `json:"gpu"`
+	Source    int       `json:"source_index"`
+	FPS       float64   `json:"fps"`
+	Speed     float64   `json:"speed"`
+	BitrateK  float64   `json:"bitrate_kbps"`
+	Restarts  int       `json:"restarts"`
+	Errors    int       `json:"errors_last_min"`
+	Since     time.Time `json:"since"`
+	LastError string    `json:"last_error"`
+	PID       int       `json:"pid"`
+	// details (like XAccel's expanded row)
+	CPU        float64  `json:"cpu_pct"`
+	MemMB      float64  `json:"mem_mb"`
+	InKbps     float64  `json:"in_kbps"`
+	OutKbps    float64  `json:"out_kbps"`
+	GPUDec     int      `json:"gpu_dec"`
+	GPUSM      int      `json:"gpu_sm"`
+	GPUEnc     int      `json:"gpu_enc"`
+	GPUMemMB   int      `json:"gpu_mem_mb"`
+	InputInfo  []string `json:"input_info"`
+	OutputInfo []string `json:"output_info"`
+	SourcesUp  []bool   `json:"-"`
+}
+
+type Manager struct {
+	FFmpeg  string
+	Env     ffcmd.Env
+	cfgPath string
+	mu      sync.Mutex
+	cfg     *model.Config
+	chans   map[int]*channel
+	evMu    sync.Mutex
+	events  []Event
+}
+
+type Event struct {
+	Time time.Time `json:"time"`
+	Text string    `json:"text"`
+	Bad  bool      `json:"bad"`
+}
+
+// Event adds a line to "Recent events" (last 300 kept).
+func (m *Manager) Event(bad bool, format string, a ...any) {
+	m.evMu.Lock()
+	m.events = append(m.events, Event{time.Now(), fmt.Sprintf(format, a...), bad})
+	if len(m.events) > 300 {
+		m.events = m.events[len(m.events)-300:]
+	}
+	m.evMu.Unlock()
+}
+
+func (m *Manager) Events() []Event {
+	m.evMu.Lock()
+	defer m.evMu.Unlock()
+	out := make([]Event, len(m.events))
+	for i, e := range m.events { // newest first
+		out[len(m.events)-1-i] = e
+	}
+	return out
+}
+
+type channel struct {
+	stream  model.Stream
+	cancel  context.CancelFunc
+	restart chan struct{}
+	mu      sync.Mutex
+	st      Status
+	logTail []string
+}
+
+func New(ffmpeg string, env ffcmd.Env, cfg *model.Config, cfgPath string) *Manager {
+	m := &Manager{FFmpeg: ffmpeg, Env: env, cfg: cfg, cfgPath: cfgPath, chans: map[int]*channel{}}
+	go m.sampleLoop()
+	return m
+}
+
+// sampleLoop measures CPU, memory, traffic and GPU use of every FFmpeg.
+func (m *Manager) sampleLoop() {
+	last := map[int]procSample{}
+	for {
+		time.Sleep(5 * time.Second)
+		m.mu.Lock()
+		chans := make([]*channel, 0, len(m.chans))
+		for _, c := range m.chans {
+			chans = append(chans, c)
+		}
+		m.mu.Unlock()
+		gp := gpuByPID()
+		seen := map[int]bool{}
+		for _, c := range chans {
+			c.mu.Lock()
+			pid := c.st.PID
+			c.mu.Unlock()
+			if pid <= 0 {
+				continue
+			}
+			seen[pid] = true
+			ticks, rss, rc, wc, ok := readProc(pid)
+			if !ok {
+				continue
+			}
+			now := time.Now()
+			cur := procSample{now, ticks, rc, wc}
+			g := gp[pid]
+			c.mu.Lock()
+			if p, ok := last[pid]; ok {
+				dt := now.Sub(p.t).Seconds()
+				if dt > 0 {
+					c.st.CPU = float64(ticks-p.cpuTicks) / clkTck / dt * 100
+					c.st.InKbps = float64(rc-p.rchar) * 8 / dt / 1000
+					c.st.OutKbps = float64(wc-p.wchar) * 8 / dt / 1000
+				}
+			}
+			c.st.MemMB = float64(rss) / 1048576
+			c.st.GPUDec, c.st.GPUSM, c.st.GPUEnc, c.st.GPUMemMB = g.Dec, g.SM, g.Enc, g.FB
+			c.mu.Unlock()
+			last[pid] = cur
+		}
+		for pid := range last {
+			if !seen[pid] {
+				delete(last, pid)
+			}
+		}
+	}
+}
+
+// Config returns the current config. Treat it as read-only; change it with UpdateConfig.
+func (m *Manager) Config() *model.Config { m.mu.Lock(); defer m.mu.Unlock(); return m.cfg }
+
+// UpdateConfig changes a copy, checks and saves it, then restarts running
+// channels whose settings changed and stops removed or disabled ones.
+func (m *Manager) UpdateConfig(f func(*model.Config) error) error {
+	m.mu.Lock()
+	old := m.cfg
+	next := old.Clone()
+	if err := f(next); err != nil {
+		m.mu.Unlock()
+		return err
+	}
+	if err := next.Save(m.cfgPath); err != nil {
+		m.mu.Unlock()
+		return err
+	}
+	m.cfg = next
+	var restart, stop []int
+	for id, c := range m.chans {
+		ns := next.Stream(id)
+		if ns == nil || !ns.Enabled {
+			stop = append(stop, id)
+			continue
+		}
+		oldEff, _ := old.Effective(c.getStream())
+		newEff, _ := next.Effective(*ns)
+		if !sameJSON(c.getStream(), *ns) || !sameJSON(oldEff, newEff) {
+			c.setStream(*ns)
+			restart = append(restart, id)
+		}
+	}
+	m.mu.Unlock()
+	for _, id := range stop {
+		m.Stop(id)
+	}
+	for _, id := range restart {
+		_ = m.Restart(id)
+		m.Event(false, "%s: settings changed, restarted", next.Stream(id).Name)
+	}
+	return nil
+}
+
+// pick chooses the GPU and adapts the profile to what this FFmpeg can do.
+// Caller holds m.mu.
+func (m *Manager) pick(s model.Stream, p model.Profile) (int, model.Profile) {
+	caps := ffcmd.Probe(m.FFmpeg)
+	gpu := -1
+	if caps.GPUUsable() {
+		gpu = ffcmd.PickGPU(s.GPU, ffcmd.QueryGPUs(), m.assigned())
+	}
+	if !caps.FDKAAC {
+		p.Audio = append([]model.AudioEncoder(nil), p.Audio...)
+		for i := range p.Audio {
+			if p.Audio[i].Codec == "libfdk_aac" {
+				p.Audio[i].Codec = "aac"
+			}
+		}
+	}
+	return gpu, p
+}
+
+func sameJSON(a, b any) bool {
+	x, _ := json.Marshal(a)
+	y, _ := json.Marshal(b)
+	return string(x) == string(y)
+}
+
+func (m *Manager) RestartAll() {
+	m.mu.Lock()
+	ids := make([]int, 0, len(m.chans))
+	for id := range m.chans {
+		ids = append(ids, id)
+	}
+	m.mu.Unlock()
+	for _, id := range ids {
+		_ = m.Restart(id)
+	}
+	m.Event(false, "restart all (%d channels)", len(ids))
+}
+
+// PreviewPlan builds the command for a stream that may not be saved yet.
+func (m *Manager) PreviewPlan(s model.Stream) (*ffcmd.Plan, error) {
+	cfg := m.Config()
+	p, err := cfg.Effective(s)
+	if err != nil {
+		return nil, err
+	}
+	m.mu.Lock()
+	gpu, p := m.pick(s, p)
+	m.mu.Unlock()
+	if len(s.Sources) == 0 || s.Sources[0] == "" {
+		s.Sources = []string{"<input>"}
+	}
+	return ffcmd.Build(s, p, gpu, 0, m.Env)
+}
+
+// StartAll starts every enabled, not on-demand stream.
+func (m *Manager) StartAll() {
+	for _, s := range m.Config().Streams {
+		if s.Enabled && !s.OnDemand {
+			if err := m.Start(s.ID); err != nil {
+				log.Printf("stream %d: %v", s.ID, err)
+			}
+		}
+	}
+}
+
+func (m *Manager) find(id int) (model.Stream, bool) {
+	for _, s := range m.Config().Streams {
+		if s.ID == id {
+			return s, true
+		}
+	}
+	return model.Stream{}, false
+}
+
+func (m *Manager) assigned() map[int]int {
+	res := map[int]int{}
+	for _, c := range m.chans {
+		c.mu.Lock()
+		if c.st.State != Stopped && c.st.GPU >= 0 {
+			res[c.st.GPU]++
+		}
+		c.mu.Unlock()
+	}
+	return res
+}
+
+// Plan builds the command without starting anything (used for the preview).
+func (m *Manager) Plan(id int) (*ffcmd.Plan, error) {
+	s, ok := m.find(id)
+	if !ok {
+		return nil, fmt.Errorf("stream %d not found", id)
+	}
+	return m.PreviewPlan(s)
+}
+
+func (m *Manager) Start(id int) error {
+	s, ok := m.find(id)
+	if !ok {
+		return fmt.Errorf("stream %d not found", id)
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if c, ok := m.chans[id]; ok && c.cancel != nil {
+		return nil // already running
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	c := &channel{stream: s, cancel: cancel, restart: make(chan struct{}, 1)}
+	c.st = Status{ID: s.ID, Name: s.Name, State: Starting, GPU: -1}
+	m.chans[id] = c
+	go m.loop(ctx, c)
+	m.Event(false, "%s: started", s.Name)
+	return nil
+}
+
+func (m *Manager) Stop(id int) {
+	m.mu.Lock()
+	c, ok := m.chans[id]
+	if ok {
+		delete(m.chans, id)
+	}
+	m.mu.Unlock()
+	if ok && c.cancel != nil {
+		c.cancel()
+		m.Event(false, "%s: stopped", c.getStream().Name)
+	}
+}
+
+func (m *Manager) Restart(id int) error {
+	m.mu.Lock()
+	c, ok := m.chans[id]
+	m.mu.Unlock()
+	if !ok {
+		return m.Start(id)
+	}
+	select {
+	case c.restart <- struct{}{}:
+	default:
+	}
+	return nil
+}
+
+func (m *Manager) Statuses() []Status {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var res []Status
+	for _, s := range m.cfg.Streams {
+		if c, ok := m.chans[s.ID]; ok {
+			c.mu.Lock()
+			res = append(res, c.st)
+			c.mu.Unlock()
+		} else {
+			res = append(res, Status{ID: s.ID, Name: s.Name, State: Stopped, GPU: -1})
+		}
+	}
+	return res
+}
+
+func (m *Manager) Log(id int) []string {
+	m.mu.Lock()
+	c, ok := m.chans[id]
+	m.mu.Unlock()
+	if !ok {
+		return nil
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]string(nil), c.logTail...)
+}
+
+func (c *channel) set(f func(*Status)) { c.mu.Lock(); f(&c.st); c.mu.Unlock() }
+
+func (c *channel) getStream() model.Stream { c.mu.Lock(); defer c.mu.Unlock(); return c.stream }
+
+func (c *channel) setStream(s model.Stream) {
+	c.mu.Lock()
+	c.stream = s
+	c.st.Name = s.Name
+	c.mu.Unlock()
+}
+
+var reProblem = regexp.MustCompile(`(?i)error|invalid|failed|cannot|could not|unable|no such|not found|unsupported|refused|denied|timed out|404|403|out of memory|driver`)
+
+// lastProblem gives the most telling FFmpeg line from the end of the log.
+func (c *channel) lastProblem() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var hits []string
+	for i := len(c.logTail) - 1; i >= 0 && i >= len(c.logTail)-40; i-- {
+		l := c.logTail[i]
+		if len(l) > 9 {
+			l = l[9:] // drop "15:04:05 "
+		}
+		if strings.HasPrefix(l, "started pid") || strings.HasPrefix(l, "stopped:") || strings.Contains(l, "Conversion failed") || strings.HasPrefix(l, "Exiting normally") {
+			continue
+		}
+		if reProblem.MatchString(l) {
+			hits = append([]string{l}, hits...)
+			if len(hits) == 3 {
+				break
+			}
+		}
+	}
+	return strings.Join(hits, " | ")
+}
+
+func (c *channel) addLog(line string) {
+	c.mu.Lock()
+	c.logTail = append(c.logTail, time.Now().Format("15:04:05 ")+line)
+	if len(c.logTail) > 200 {
+		c.logTail = c.logTail[len(c.logTail)-200:]
+	}
+	c.mu.Unlock()
+}
+
+func (m *Manager) loop(ctx context.Context, c *channel) {
+	backoff := time.Second
+	src := 0
+	fails := 0
+	for {
+		if ctx.Err() != nil {
+			c.set(func(s *Status) { s.State = Stopped; s.PID = 0 })
+			return
+		}
+		stream := c.getStream()
+		p, err := m.Config().Effective(stream)
+		var plan *ffcmd.Plan
+		if err == nil {
+			m.mu.Lock()
+			var gpu int
+			gpu, p = m.pick(stream, p)
+			m.mu.Unlock()
+			if src >= len(stream.Sources) {
+				src = 0
+			}
+			plan, err = ffcmd.Build(stream, p, gpu, src, m.Env)
+		}
+		if err != nil {
+			m.Event(true, "%s: config error: %v", stream.Name, err)
+			c.set(func(s *Status) { s.State = Failed; s.LastError = err.Error() })
+			c.addLog("config error: " + err.Error())
+			select {
+			case <-ctx.Done():
+			case <-c.restart:
+			case <-time.After(30 * time.Second):
+			}
+			continue
+		}
+		started := time.Now()
+		reason := m.runOnce(ctx, c, plan, src)
+		if ctx.Err() != nil {
+			continue
+		}
+		c.addLog("stopped: " + reason)
+		if reason != "manual restart" {
+			m.Event(true, "%s: %s, restarting by itself", c.getStream().Name, reason)
+		}
+		if time.Since(started) > time.Minute {
+			backoff, fails = time.Second, 0
+		} else {
+			fails++
+		}
+		// after 3 quick failures try the next source URL
+		if n := len(c.getStream().Sources); fails >= 3 && n > 1 {
+			src = (src + 1) % n
+			m.Event(true, "%s: switched to backup source #%d", c.getStream().Name, src+1)
+			fails = 0
+			c.addLog(fmt.Sprintf("switching to source #%d", src+1))
+		}
+		c.set(func(s *Status) {
+			s.State = Backoff
+			s.Restarts++
+			s.LastError = reason
+			s.PID, s.CPU, s.MemMB, s.InKbps, s.OutKbps, s.GPUDec, s.GPUSM, s.GPUEnc, s.GPUMemMB = 0, 0, 0, 0, 0, 0, 0, 0, 0
+		})
+		select {
+		case <-ctx.Done():
+		case <-c.restart:
+		case <-time.After(backoff):
+		}
+		if backoff < 30*time.Second {
+			backoff *= 2
+		}
+	}
+}
+
+// runOnce starts FFmpeg and returns the reason it ended.
+func (m *Manager) runOnce(ctx context.Context, c *channel, plan *ffcmd.Plan, src int) string {
+	for _, d := range plan.Dirs {
+		_ = os.MkdirAll(d, 0o755)
+	}
+	for path, content := range plan.Files {
+		_ = os.MkdirAll(filepath.Dir(path), 0o755)
+		_ = os.WriteFile(path, []byte(content), 0o644)
+	}
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	cmd := exec.CommandContext(runCtx, m.FFmpeg, plan.Args...)
+	// nvidia-smi numbers cards by PCI bus; make CUDA use the same numbers
+	cmd.Env = append(os.Environ(), "CUDA_DEVICE_ORDER=PCI_BUS_ID")
+	cmd.Cancel = func() error { return cmd.Process.Signal(os.Interrupt) }
+	cmd.WaitDelay = 5 * time.Second
+	stdout, _ := cmd.StdoutPipe()
+	stderr, _ := cmd.StderrPipe()
+	if err := cmd.Start(); err != nil {
+		return "start failed: " + err.Error()
+	}
+	c.set(func(s *Status) {
+		s.State, s.GPU, s.Source, s.PID, s.Since = Running, plan.GPU, src, cmd.Process.Pid, time.Now()
+		s.InputInfo, s.OutputInfo, s.CPU, s.InKbps, s.OutKbps, s.Errors = nil, nil, 0, 0, 0, 0
+	})
+	c.addLog("started pid " + strconv.Itoa(cmd.Process.Pid))
+
+	reason := make(chan string, 2)
+	lim := c.getStream().Limits
+	info := &infoParser{}
+	var errMu sync.Mutex
+	var errTimes []time.Time
+
+	go func() { // stderr: warnings and errors
+		sc := bufio.NewScanner(stderr)
+		for sc.Scan() {
+			line := sc.Text()
+			if info.feed(line) {
+				continue
+			}
+			c.set(func(s *Status) { s.InputInfo, s.OutputInfo = info.in, info.out })
+			c.addLog(line)
+			if strings.HasPrefix(strings.TrimSpace(line), "Stream #") || strings.HasPrefix(line, "Input #") || strings.HasPrefix(line, "Output #") {
+				continue
+			}
+			low := strings.ToLower(line)
+			if strings.Contains(low, "error") || strings.Contains(low, "corrupt") || strings.Contains(low, "invalid") {
+				errMu.Lock()
+				now := time.Now()
+				errTimes = append(errTimes, now)
+				for len(errTimes) > 0 && now.Sub(errTimes[0]) > time.Minute {
+					errTimes = errTimes[1:]
+				}
+				n := len(errTimes)
+				errMu.Unlock()
+				c.set(func(s *Status) { s.Errors = n; s.LastError = line })
+				if lim.ErrorMax > 0 && n > lim.ErrorMax {
+					select {
+					case reason <- fmt.Sprintf("more than %d errors in a minute", lim.ErrorMax):
+					default:
+					}
+				}
+			}
+		}
+	}()
+	go func() { // stdout: -progress key=value blocks
+		parseProgress(stdout, c, lim, reason)
+	}()
+
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	select {
+	case err := <-done:
+		why := c.lastProblem()
+		if err != nil {
+			if why != "" {
+				return fmt.Sprintf("ffmpeg stopped (%s): %s", err.Error(), why)
+			}
+			return "ffmpeg exited: " + err.Error()
+		}
+		if why != "" {
+			return "ffmpeg ended: " + why
+		}
+		return "ffmpeg ended (input finished?)"
+	case r := <-reason:
+		cancel()
+		<-done
+		return r
+	case <-c.restart:
+		cancel()
+		<-done
+		return "manual restart"
+	case <-ctx.Done():
+		<-done
+		return "stopped"
+	}
+}
+
+func parseProgress(r io.Reader, c *channel, lim model.Limits, reason chan<- string) {
+	sc := bufio.NewScanner(r)
+	slowSince := time.Time{}
+	var fps, speed, br float64
+	for sc.Scan() {
+		k, v, ok := strings.Cut(sc.Text(), "=")
+		if !ok {
+			continue
+		}
+		switch k {
+		case "fps":
+			fps, _ = strconv.ParseFloat(v, 64)
+		case "speed":
+			speed, _ = strconv.ParseFloat(strings.TrimSuffix(strings.TrimSpace(v), "x"), 64)
+		case "bitrate":
+			br, _ = strconv.ParseFloat(strings.TrimSuffix(strings.TrimSpace(v), "kbits/s"), 64)
+		case "progress":
+			f, s, b := fps, speed, br
+			c.set(func(st *Status) { st.FPS, st.Speed, st.BitrateK = f, s, b })
+			slow := (lim.MinSpeed > 0 && s > 0 && s < lim.MinSpeed) || (lim.MinFPS > 0 && f > 0 && f < lim.MinFPS)
+			if slow {
+				if slowSince.IsZero() {
+					slowSince = time.Now()
+				} else if time.Since(slowSince) > 30*time.Second {
+					select {
+					case reason <- fmt.Sprintf("too slow for 30s (speed %.2f, fps %.1f)", s, f):
+					default:
+					}
+				}
+			} else {
+				slowSince = time.Time{}
+			}
+		}
+	}
+}

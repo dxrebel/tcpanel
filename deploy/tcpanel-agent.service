@@ -1,0 +1,26 @@
+[Unit]
+Description=tcpanel transcoder agent + panel
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=tcpanel
+Group=tcpanel
+SupplementaryGroups=video
+ExecStart=/usr/local/bin/tcpanel-agent run -config /var/lib/tcpanel/config.json -seed /etc/tcpanel/config.json -settings /var/lib/tcpanel/settings.json
+# reload = new ports / password from settings, channels keep running
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=always
+RestartSec=2
+LimitNOFILE=1048576
+# lets the panel use a port below 1024 if you choose one
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/tcpanel
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target
