@@ -1,1 +1,1 @@
-Scan now shows each channel's detail like Astra: program number, CAS ids, video and audio PIDs with language. Open 'details' under a channel name.
+Faster updates: the panel now restarts in a couple of seconds instead of pausing. Channels blip briefly, as always when the program is replaced.
