@@ -116,6 +116,7 @@ type Device struct {
 	MinMHz  int    `json:"min_mhz"` // IF range
 	MaxMHz  int    `json:"max_mhz"`
 	Present bool   `json:"present"`
+	Slow    bool   `json:"slow"` // the driver did not answer the last probe in time
 }
 
 var reAdapter = regexp.MustCompile(`adapter(\d+)$`)

@@ -4,8 +4,10 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -20,6 +22,9 @@ func (s *Server) dvbRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("PUT /api/dvb/adapters/{id}", s.auth(s.dvbSave))
 	mux.HandleFunc("DELETE /api/dvb/adapters/{id}", s.auth(s.dvbDelete))
 	mux.HandleFunc("POST /api/dvb/test", s.auth(s.dvbTest))
+	if _, err := os.Stat("/dev/dvb"); err == nil {
+		s.dvbMonitor() // start probing now, so the page opens with data
+	}
 }
 
 type adapterView struct {
@@ -47,15 +52,28 @@ func (s *Server) panelAdapters(cfg *model.Config) map[int]bool {
 	return owned
 }
 
+var (
+	dvbMonOnce sync.Once
+	dvbMon     *dvb.Monitor
+)
+
+func (s *Server) dvbMonitor() *dvb.Monitor {
+	dvbMonOnce.Do(func() {
+		dvbMon = dvb.NewMonitor()
+		dvbMon.Owned = func() map[int]bool { return s.panelAdapters(s.Mgr.Config()) }
+	})
+	return dvbMon
+}
+
 func (s *Server) dvbList(w http.ResponseWriter, r *http.Request) {
 	cfg := s.Mgr.Config()
-	devs := dvb.Devices(s.panelAdapters(cfg))
+	devs, stats, ready := s.dvbMonitor().Snapshot()
 	var list []adapterView
 	for _, a := range cfg.Adapters {
 		v := adapterView{Adapter: a}
 		v.Kbps, v.Open = s.Mgr.Relay.KbpsKey(supervisor.DVBKey(a.ID))
 		v.Error = s.Mgr.Relay.Err(supervisor.DVBKey(a.ID))
-		if st, err := dvb.Peek(a.Adapter); err == nil {
+		if st, ok := stats[a.Adapter]; ok {
 			v.Stats, v.StatsOK = st, true
 		}
 		for _, st := range cfg.Streams {
@@ -81,14 +99,12 @@ func (s *Server) dvbList(w http.ResponseWriter, r *http.Request) {
 	var dv []devView
 	for _, d := range devs {
 		x := devView{Device: d}
-		if d.Busy {
-			if st, err := dvb.Peek(d.Adapter); err == nil {
-				x.Stats, x.StatsOK = st, true
-			}
+		if st, ok := stats[d.Adapter]; ok {
+			x.Stats, x.StatsOK = st, true
 		}
 		dv = append(dv, x)
 	}
-	writeJSON(w, map[string]any{"devices": dv, "adapters": list})
+	writeJSON(w, map[string]any{"devices": dv, "adapters": list, "ready": ready})
 }
 
 func checkAdapter(a *model.Adapter) error {

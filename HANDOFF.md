@@ -154,3 +154,6 @@ Look: dark theme, green accent (#4ade80), Inter + Space Grotesk fonts, large tou
 - scan.ReadInfo: PAT/PMT/SDT, scrambled programs (TSC bits on ES packets) and CA descriptors; UI shows "Scrambled", split does not select them.
 - CAM/softcam menu removed: user asked for NewCAMd/OSCam with a third-party Tata Play share; declined (card sharing, no redistribution rights). Do not add descrambling.
 - Not tested on real hardware yet (sandbox has no tuner). First test: adapter 12 (TBS 6909, free in Astra), 12000 H 32720 DVB-S2, universal LNB.
+
+## v19
+- DVB page stuck on "Loading...": /api/dvb probed 32 tuners inline (RDWR open, FE_GET_INFO, /proc fd walk, Peek). Now dvb.Monitor probes in the background every 3 s (2 s limit per tuner, a stuck tuner is skipped and marked "driver slow"), API answers from the snapshot instantly; editor fills the tuner list when the first round is ready.
