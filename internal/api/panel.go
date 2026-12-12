@@ -685,6 +685,16 @@ func (s *Server) scanInput(w http.ResponseWriter, r *http.Request) {
 	res, err := scan.Run(ctx, s.FFprobe, s.Mgr.FFmpeg, u, q.Seconds)
 	if err != nil {
 		msg := err.Error()
+		if strings.HasPrefix(low, "dvb://") {
+			if aid, e := strconv.Atoi(strings.TrimPrefix(low, "dvb://")); e == nil {
+				if st, ok := s.Mgr.DVBStatus(aid); ok && st.Error != "" {
+					http.Error(w, "tuner: "+st.Error, 502)
+					return
+				}
+			}
+			http.Error(w, "No data from the tuner in 10 seconds (no lock?). Use Test lock on the adapter page.", 502)
+			return
+		}
 		if strings.HasPrefix(low, "udp://") || strings.HasPrefix(low, "rtp://") {
 			_, port, _ := strings.Cut(strings.SplitN(strings.TrimPrefix(strings.TrimPrefix(low, "udp://"), "rtp://"), "?", 2)[0], ":")
 			msg = "No UDP packets arrived in 10 seconds. Is something sending to this address and port? Check on the server: ss -ulpn | grep " + port +

@@ -1173,15 +1173,14 @@ async function pageDVB(sub) {
           h("a", {class: "btn small", href: `#/dvb/${a.id}`}, "Edit")));
     }) : [h("section", {class: "card"}, h("div", {class: "mute"}, "No adapters yet. Pick a free tuner below and add one."))]));
     const used = new Map(ads.map((a) => [a.adapter, a]));
-    devs.replaceChildren(h("h2", {}, `Tuner cards in this server (${(d.devices || []).length})`), d.ready === false ? h("div", {class: "mute small"}, "Reading the tuner cards...") : null,
-      h("div", {class: "tablewrap"}, h("table", {class: "t"}, h("thead", {}, h("tr", {}, ["Tuner", "Card", "State", "Signal", ""].map((x) => h("th", {}, x)))),
+    devs.replaceChildren(h("h2", {}, `Tuner cards in this server (${(d.devices || []).length})`),
+      h("div", {class: "small mute", style: "margin:-6px 0 12px"}, "The panel does not open tuners to check them (some TBS drivers hang when a busy card is touched). Add only tuners that Astra does not use."),
+      h("div", {class: "tablewrap"}, h("table", {class: "t"}, h("thead", {}, h("tr", {}, ["Tuner", "Card", "In the panel", ""].map((x) => h("th", {}, x)))),
         h("tbody", {}, (d.devices || []).map((x) => {
           const a = used.get(x.adapter);
-          const state = a ? h("span", {class: "pill live"}, "Panel: " + a.name) : x.busy ? h("span", {class: "pill warn"}, "Used by " + (x.busy_by || "another program")) : h("span", {class: "pill"}, "Free");
-          if (x.slow) state.append(" (driver slow)");
-          return h("tr", {}, h("td", {class: "mono"}, x.adapter), h("td", {class: "small"}, x.name || "-"), h("td", {}, state),
-            h("td", {class: "small mono"}, x.stats_ok ? `S ${x.stats.signal}% · Q ${x.stats.quality}%${x.stats.lock ? " · lock" : ""}` : "-"),
-            h("td", {}, !a && !x.busy ? h("a", {class: "btn small", href: `#/dvb/new?adapter=${x.adapter}`}, "Add") : null));
+          return h("tr", {}, h("td", {class: "mono"}, x.adapter), h("td", {class: "small"}, `${x.name}${x.card ? " · PCI " + x.card : ""}`),
+            h("td", {}, a ? h("span", {class: "pill live"}, a.name) : h("span", {class: "mute small"}, "-")),
+            h("td", {}, !a ? h("a", {class: "btn small", href: `#/dvb/new?adapter=${x.adapter}`}, "Add") : null));
         })))));
   }
   await refresh(); timer = setInterval(refresh, 3000);
@@ -1191,25 +1190,22 @@ async function dvbEditor(sub) {
   const isNew = sub.startsWith("new");
   const q = new URLSearchParams(location.hash.split("?")[1] || "");
   let d = {devices: [], adapters: []}; try { d = await api("/api/dvb"); } catch {}
-  if (d.ready === false) { // the card list is still being read: fill the tuner list when it is
-    const again = setInterval(async () => { try { const n = await api("/api/dvb"); if (n.ready) { clearInterval(again); d.devices = n.devices; draw(); } } catch {} }, 1500);
-    timer = again;
-  }
+
   const orig = isNew ? null : (d.adapters || []).find((a) => String(a.id) === sub);
   if (!isNew && !orig) { $("view").replaceChildren(h("div", {class: "errbox"}, "Adapter not found")); return; }
-  const a = orig ? JSON.parse(JSON.stringify(orig)) : {name: "", enabled: true, adapter: Number(q.get("adapter") ?? ((d.devices || []).find((x) => !x.busy) || {}).adapter ?? 0),
+  const a = orig ? JSON.parse(JSON.stringify(orig)) : {name: "", enabled: true, adapter: Number(q.get("adapter") ?? 0),
     system: "dvbs2", freq_mhz: 11760, pol: "V", symbol_rate: 34270, modulation: "auto", lnb: "universal", lof1: 9750, lof2: 10600, slof: 11700, diseqc: 0, stream_id: 0};
   ["open", "kbps", "stats", "stats_ok", "error", "channels"].forEach((k) => delete a[k]);
   const v = $("view"); const left = h("div", {class: "col"}), result = h("div", {class: "mute small"}, "Test tunes the card for a few seconds and shows the lock and signal.");
   v.replaceChildren(h("div", {class: "head"}, h("div", {}, h("h1", {}, isNew ? "Add DVB adapter" : "Edit " + a.name), h("div", {class: "mute small"}, "One adapter = one tuner locked to one transponder. Its channels are added with Scan."))),
     h("div", {class: "editor"}, left, h("div", {class: "sticky"}, h("section", {class: "card"}, h("h2", {}, "Test the lock"), result,
       h("div", {class: "actions", style: "justify-content:flex-start"}, h("button", {class: "btn", onclick: test}, "Test lock"))))));
-  const devOpts0 = () => (d.devices || []).map((x) => [x.adapter, `${x.adapter} · ${x.name || "tuner"}${x.busy ? " · used by " + (x.busy_by || "another program") : ""}`]);
+  const devOpts0 = () => (d.devices || []).map((x) => [x.adapter, `${x.adapter} · ${x.name}${x.card ? " · PCI " + x.card : ""}`]);
   function draw() {
     left.replaceChildren(
       h("section", {class: "card sect"}, h("h2", {}, "General"),
         h("div", {class: "grid2"}, field("Name", txt(a.name, (x) => a.name = x, {placeholder: "e.g. 12-12000-H-32720"})),
-          field("Tuner", select(devOpts0().length ? devOpts0() : [[a.adapter, String(a.adapter)]], a.adapter, (x) => a.adapter = Number(x)), "Tuners used by Astra cannot be tuned here.")),
+          field("Tuner", select(devOpts0().length ? devOpts0() : [[a.adapter, String(a.adapter)]], a.adapter, (x) => a.adapter = Number(x)), "Pick a tuner Astra does not use.")),
         h("label", {style: "flex-direction:row;align-items:center;gap:8px"}, h("input", {type: "checkbox", checked: a.enabled, onchange: (e) => a.enabled = e.target.checked}), "Enabled")),
       h("section", {class: "card sect"}, h("h2", {}, "Transponder"),
         h("div", {class: "grid2"}, field("Type", chips([["dvbs2", "DVB-S2"], ["dvbs", "DVB-S"]], (k) => a.system === k, (k) => { a.system = k; draw(); })),
@@ -1229,7 +1225,7 @@ async function dvbEditor(sub) {
         h("button", {class: "btn primary", onclick: save}, "Save")));
   }
   async function test() {
-    result.replaceChildren(h("span", {class: "mute"}, "Tuning..."));
+    result.replaceChildren(h("span", {class: "mute"}, "Tuning (up to 20 s)..."));
     try {
       const r = await post("/api/dvb/test", a);
       if (!r.lock) { result.replaceChildren(h("div", {class: "errbox"}, r.error || "No lock")); return; }

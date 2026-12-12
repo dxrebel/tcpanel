@@ -24,6 +24,7 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"tcpanel/internal/dvb"
 	"time"
 
 	"tcpanel/internal/api"
@@ -68,6 +69,8 @@ func main() {
 		err = netguardCmd(args)
 	case "version":
 		fmt.Println(version)
+	case "dvb-tune": // child process that owns one tuner (see internal/dvb/helper.go)
+		err = dvb.RunHelper(args)
 	case "remote":
 		err = remote.Run()
 	case "remote-setup":

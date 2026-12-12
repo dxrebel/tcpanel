@@ -157,3 +157,9 @@ Look: dark theme, green accent (#4ade80), Inter + Space Grotesk fonts, large tou
 
 ## v19
 - DVB page stuck on "Loading...": /api/dvb probed 32 tuners inline (RDWR open, FE_GET_INFO, /proc fd walk, Peek). Now dvb.Monitor probes in the background every 3 s (2 s limit per tuner, a stuck tuner is skipped and marked "driver slow"), API answers from the snapshot instantly; editor fills the tuner list when the first round is ready.
+
+## v20 — never touch tuners from the panel process
+- v18/v19 on the real server: opening tuner devices (RDWR probe, FE_GET_INFO, FE_READ_* on TBS 6909/6904 while Astra uses other tuners of the card) hung the agent inside the driver; v19 probed at start every 3 s -> agent stuck, systemd stop timed out (SIGKILL could not end it) -> panel down. User rolled back to v18 from /var/lib/tcpanel-remote/backup.
+- Now: dvb.List() only reads /dev/dvb and /sys (no open, no ioctl). No busy detection, no signal of Astra's tuners.
+- All tuning runs in a child process `tcpanel-agent dvb-tune stream|test '<tune json>'` (Setpgid, Pdeathsig): TS on stdout, JSON status lines on stderr. Test has a 20 s limit, then the child is killed/abandoned. Manager.DVBStatus(aid) keeps the last status for the UI.
+- Never add device probing back into the main process.

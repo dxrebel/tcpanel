@@ -81,6 +81,8 @@ type Manager struct {
 	// on-demand and schedules
 	ViewerCount func(id int) int // set by the API: current HTTP-TS viewers
 	Relay       *udprelay.Relay  // one reader per UDP input, shared by channels
+	dvbMu       sync.Mutex
+	dvbStat     map[int]dvb.Status
 	lastView    map[int]time.Time
 	sleeping    map[int]bool
 }
@@ -914,12 +916,29 @@ func (m *Manager) DVBAttach(id int, src string, timeoutSec int) (string, error) 
 	}
 	ad := *a
 	return m.Relay.AttachReader(id, DVBKey(aid), func() (io.ReadCloser, error) {
-		tu, st, err := dvb.Open(TuneOf(ad), 8*time.Second)
-		if err != nil {
-			m.Event(true, "adapter %s: %v", ad.Name, err)
-			return nil, err
-		}
-		m.Event(false, "adapter %s locked (signal %d%%, quality %d%%)", ad.Name, st.Signal, st.Quality)
-		return tu, nil
+		// tuning runs in a child process: a hanging tuner driver cannot hang the panel
+		first := true
+		return dvb.Stream(TuneOf(ad), func(s dvb.Status) {
+			m.dvbMu.Lock()
+			if m.dvbStat == nil {
+				m.dvbStat = map[int]dvb.Status{}
+			}
+			m.dvbStat[aid] = s
+			m.dvbMu.Unlock()
+			if s.Error != "" {
+				m.Event(true, "adapter %s: %s", ad.Name, s.Error)
+			} else if first && s.Lock {
+				first = false
+				m.Event(false, "adapter %s locked (signal %d%%, quality %d%%)", ad.Name, s.Stats.Signal, s.Stats.Quality)
+			}
+		})
 	}, timeoutSec)
+}
+
+// DVBStatus is the last report of the tuner helper of an adapter.
+func (m *Manager) DVBStatus(aid int) (dvb.Status, bool) {
+	m.dvbMu.Lock()
+	defer m.dvbMu.Unlock()
+	s, ok := m.dvbStat[aid]
+	return s, ok
 }

@@ -11,10 +11,7 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"regexp"
-	"sort"
-	"strconv"
 	"syscall"
 	"time"
 	"unsafe"
@@ -116,68 +113,10 @@ type Device struct {
 	MinMHz  int    `json:"min_mhz"` // IF range
 	MaxMHz  int    `json:"max_mhz"`
 	Present bool   `json:"present"`
-	Slow    bool   `json:"slow"` // the driver did not answer the last probe in time
+	Card    string `json:"card"` // PCI slot of the card
 }
 
 var reAdapter = regexp.MustCompile(`adapter(\d+)$`)
-
-// Devices lists the tuner cards. ownedBy: adapters this panel has open.
-func Devices(ownedBy map[int]bool) []Device {
-	dirs, _ := filepath.Glob("/dev/dvb/adapter*")
-	var out []Device
-	for _, d := range dirs {
-		m := reAdapter.FindStringSubmatch(d)
-		if m == nil {
-			continue
-		}
-		n, _ := strconv.Atoi(m[1])
-		dev := Device{Adapter: n, Present: true}
-		fe := filepath.Join(d, "frontend0")
-		if f, err := os.OpenFile(fe, os.O_RDONLY|syscall.O_NONBLOCK, 0); err == nil {
-			var info [168]byte
-			if ioctl(int(f.Fd()), feGetInfo, uintptr(unsafe.Pointer(&info[0]))) == nil {
-				i := 0
-				for i < 128 && info[i] != 0 {
-					i++
-				}
-				dev.Name = string(info[:i])
-				le := func(o int) uint32 {
-					return uint32(info[o]) | uint32(info[o+1])<<8 | uint32(info[o+2])<<16 | uint32(info[o+3])<<24
-				}
-				dev.MinMHz, dev.MaxMHz = int(le(132)/1000), int(le(136)/1000)
-			}
-			f.Close()
-		}
-		if !ownedBy[n] {
-			if f, err := os.OpenFile(fe, os.O_RDWR|syscall.O_NONBLOCK, 0); err != nil {
-				if errors.Is(err, syscall.EBUSY) {
-					dev.Busy = true
-					dev.BusyBy = holder(fe)
-				}
-			} else {
-				f.Close()
-			}
-		}
-		out = append(out, dev)
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Adapter < out[j].Adapter })
-	return out
-}
-
-// holder finds which process has the device open (needs permission to read
-// /proc/<pid>/fd; root-owned processes stay unknown).
-func holder(path string) string {
-	procs, _ := filepath.Glob("/proc/[0-9]*/fd/*")
-	for _, p := range procs {
-		if t, err := os.Readlink(p); err == nil && t == path {
-			pid := filepath.Base(filepath.Dir(filepath.Dir(p)))
-			if b, err := os.ReadFile("/proc/" + pid + "/comm"); err == nil {
-				return string(b[:len(b)-1])
-			}
-		}
-	}
-	return ""
-}
 
 // ---- tuning ----
 
@@ -294,17 +233,6 @@ func readStats(fd int) Stats {
 	_ = ioctl(fd, feReadBER, uintptr(unsafe.Pointer(&st.BER)))
 	_ = ioctl(fd, feReadUNC, uintptr(unsafe.Pointer(&st.UNC)))
 	return st
-}
-
-// Peek reads the signal of an adapter without tuning it (works while Astra
-// uses it).
-func Peek(adapter int) (Stats, error) {
-	f, err := os.OpenFile(fmt.Sprintf("/dev/dvb/adapter%d/frontend0", adapter), os.O_RDONLY|syscall.O_NONBLOCK, 0)
-	if err != nil {
-		return Stats{}, err
-	}
-	defer f.Close()
-	return readStats(int(f.Fd())), nil
 }
 
 // Tuner is an open, tuned adapter that streams the whole transponder.

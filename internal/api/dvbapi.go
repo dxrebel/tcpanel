@@ -4,11 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"os"
 	"strconv"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"time"
 
 	"tcpanel/internal/dvb"
@@ -22,9 +19,6 @@ func (s *Server) dvbRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("PUT /api/dvb/adapters/{id}", s.auth(s.dvbSave))
 	mux.HandleFunc("DELETE /api/dvb/adapters/{id}", s.auth(s.dvbDelete))
 	mux.HandleFunc("POST /api/dvb/test", s.auth(s.dvbTest))
-	if _, err := os.Stat("/dev/dvb"); err == nil {
-		s.dvbMonitor() // start probing now, so the page opens with data
-	}
 }
 
 type adapterView struct {
@@ -52,29 +46,17 @@ func (s *Server) panelAdapters(cfg *model.Config) map[int]bool {
 	return owned
 }
 
-var (
-	dvbMonOnce sync.Once
-	dvbMon     *dvb.Monitor
-)
-
-func (s *Server) dvbMonitor() *dvb.Monitor {
-	dvbMonOnce.Do(func() {
-		dvbMon = dvb.NewMonitor()
-		dvbMon.Owned = func() map[int]bool { return s.panelAdapters(s.Mgr.Config()) }
-	})
-	return dvbMon
-}
-
 func (s *Server) dvbList(w http.ResponseWriter, r *http.Request) {
 	cfg := s.Mgr.Config()
-	devs, stats, ready := s.dvbMonitor().Snapshot()
+	devs := dvb.List()
 	var list []adapterView
 	for _, a := range cfg.Adapters {
 		v := adapterView{Adapter: a}
 		v.Kbps, v.Open = s.Mgr.Relay.KbpsKey(supervisor.DVBKey(a.ID))
 		v.Error = s.Mgr.Relay.Err(supervisor.DVBKey(a.ID))
-		if st, ok := stats[a.Adapter]; ok {
-			v.Stats, v.StatsOK = st, true
+		if st, ok := s.Mgr.DVBStatus(a.ID); ok && v.Open {
+			v.Stats, v.StatsOK = st.Stats, true
+			v.Stats.Lock = st.Lock
 		}
 		for _, st := range cfg.Streams {
 			for _, u := range st.Sources {
@@ -90,21 +72,7 @@ func (s *Server) dvbList(w http.ResponseWriter, r *http.Request) {
 		}
 		list = append(list, v)
 	}
-	// signal of cards another program (Astra) uses, read-only
-	type devView struct {
-		dvb.Device
-		Stats   dvb.Stats `json:"stats"`
-		StatsOK bool      `json:"stats_ok"`
-	}
-	var dv []devView
-	for _, d := range devs {
-		x := devView{Device: d}
-		if st, ok := stats[d.Adapter]; ok {
-			x.Stats, x.StatsOK = st, true
-		}
-		dv = append(dv, x)
-	}
-	writeJSON(w, map[string]any{"devices": dv, "adapters": list, "ready": ready})
+	writeJSON(w, map[string]any{"devices": devs, "adapters": list})
 }
 
 func checkAdapter(a *model.Adapter) error {
@@ -238,31 +206,6 @@ func (s *Server) dvbTest(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "the panel is using this tuner right now; the signal is shown on the adapter card", 409)
 		return
 	}
-	tu, st, err := dvb.Open(supervisor.TuneOf(q), 8*time.Second)
-	if err != nil {
-		writeJSON(w, map[string]any{"lock": false, "error": err.Error()})
-		return
-	}
-	// measure the transponder bitrate for 2 seconds
-	buf := make([]byte, 188*1024)
-	var total atomic.Int64
-	end := time.Now().Add(2 * time.Second)
-	done := make(chan struct{})
-	go func() {
-		for time.Now().Before(end) {
-			n, err := tu.Read(buf)
-			if err != nil {
-				break
-			}
-			total.Add(int64(n))
-		}
-		close(done)
-	}()
-	select {
-	case <-done:
-	case <-time.After(4 * time.Second):
-	}
-	st = tu.Stats()
-	tu.Close()
-	writeJSON(w, map[string]any{"lock": st.Lock, "stats": st, "kbps": total.Load() * 8 / 2 / 1000})
+	r2 := dvb.Test(supervisor.TuneOf(q), 20*time.Second)
+	writeJSON(w, map[string]any{"lock": r2.Lock && r2.Error == "", "error": r2.Error, "stats": r2.Stats, "kbps": r2.Kbps})
 }
