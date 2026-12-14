@@ -1,1 +1,1 @@
-DVB scan fixed: it reads the transponder directly instead of ffprobe (which was getting killed on the live stream). Channels, names, PIDs and bitrate now appear.
+You can now delete a tuner even if channels use it: the panel asks first, then removes the tuner and those channels together.
