@@ -228,11 +228,13 @@ async function pageDashboard(full) {
           h("a", {href: "#/stream/" + st.id}, "Edit"),
           st.state === "stopped" ? h("button", {class: "btn small", onclick: () => act(st.id, "start")}, "Start") : h("button", {class: "btn small danger", onclick: () => act(st.id, "stop")}, "Stop"),
           h("button", {class: "btn small", onclick: () => act(st.id, "restart")}, "Restart"),
-          h("a", {class: "btn small", href: "#/logs?stream=" + st.id}, "Log"))));
+          h("a", {class: "btn small", href: "#/logs?stream=" + st.id}, "Log"),
+          h("button", {class: "btn small danger", onclick: () => delStream(st)}, "Delete"))));
       return isOpen ? [tr, h("tr", {class: "detailrow"}, h("td", {colspan: 12}, details(st, s, p, D)))] : [tr];
     }) : [h("tr", {}, h("td", {colspan: 12, class: "empty"}, rows.length ? "No channel matches." : "No channels yet. Use Add stream or Split input."))]));
   }
   async function act(id, a) { try { await post(`/api/streams/${id}/${a}`, {}); } catch (e) { toast(e.message, true); } setTimeout(refresh, 700); }
+  async function delStream(st) { if (!confirm(`Delete channel "${st.name}"? This cannot be undone.`)) return; try { await post(`/api/streams/${st.id}`, {}, "DELETE"); toast("Deleted " + st.name); } catch (e) { toast(e.message, true); } refresh(); }
   async function refresh() {
     try { D = await api("/api/dashboard"); } catch { return; }
     $("ver").textContent = D.version ? "tcpanel " + D.version : "";
