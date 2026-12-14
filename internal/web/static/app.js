@@ -1207,6 +1207,25 @@ async function pageDVB(sub) {
   await refresh(); timer = setInterval(refresh, 3000);
 }
 
+// delAdapter deletes a tuner; if channels use it, it asks to delete them too.
+async function delAdapter(a) {
+  if (!confirm(`Delete tuner "${a.name}"?`)) return;
+  try {
+    await post(`/api/dvb/adapters/${a.id}`, {}, "DELETE");
+    toast("Deleted"); location.hash = "#/dvb";
+  } catch (e) {
+    let info = null; try { info = JSON.parse(e.message); } catch {}
+    if (info && info.needs_force) {
+      const names = (info.channels || []).map((c) => c.name).join(", ");
+      if (!confirm(`${info.channels.length} channel(s) use this tuner (${names}).
+
+Delete the tuner AND these channels?`)) return;
+      try { const r = await post(`/api/dvb/adapters/${a.id}?force=1`, {}, "DELETE"); toast(`Deleted tuner and ${r.removed_channels} channels`); location.hash = "#/dvb"; }
+      catch (e2) { toast(e2.message, true); }
+    } else { toast(e.message, true); }
+  }
+}
+
 async function dvbEditor(sub) {
   const isNew = sub.startsWith("new");
   const q = new URLSearchParams(location.hash.split("?")[1] || "");
@@ -1250,7 +1269,7 @@ async function dvbEditor(sub) {
         h("div", {class: "grid2"}, field("DiSEqC port", select([[0, "None"], [1, "1"], [2, "2"], [3, "3"], [4, "4"]], a.diseqc, (x) => a.diseqc = Number(x))),
           field("Stream ID (multistream, 0 = off)", num(a.stream_id, (x) => a.stream_id = x)))),
       h("div", {class: "actions"},
-        isNew ? null : h("button", {class: "btn danger", onclick: async () => { if (!confirm(`Delete ${a.name}?`)) return; try { await post(`/api/dvb/adapters/${a.id}`, {}, "DELETE"); toast("Deleted"); location.hash = "#/dvb"; } catch (e) { toast(e.message, true); } }}, "Delete"),
+        isNew ? null : h("button", {class: "btn danger", onclick: () => delAdapter(a)}, "Delete"),
         h("a", {class: "btn", href: "#/dvb"}, "Cancel"),
         h("button", {class: "btn primary", onclick: save}, "Save")));
   }

@@ -209,3 +209,6 @@ Look: dark theme, green accent (#4ade80), Inter + Space Grotesk fonts, large tou
 - Real error was "ffprobe: signal: killed": ffprobe -show_programs on the never-ending live UDP relay hung until the 25 s timeout. 
 - New scan.RunReader reads the TS itself (openTS + PAT/PMT/SDT parse, bytes-per-PID for kbps) for `seconds` and always terminates. scanInput uses it for dvb:// instead of scan.Run. Gives program number, SDT name/provider, video/audio codec+language, kbps, live, scrambled, CAS, PMT detail. Test: internal/scan RunReaderFile.
 - The second ReadInfo pass is skipped for dvb:// (RunReader already fills everything).
+
+## 1.31 — delete a tuner together with its channels
+- dvbDelete: without force, returns 409 {channels:[{id,name}], needs_force:true} listing the channels that use the adapter. With ?force=1, stops and removes those channels and the adapter in one UpdateConfig. UI delAdapter() asks to confirm, lists the channels, then re-calls with force=1.

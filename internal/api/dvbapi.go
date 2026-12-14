@@ -240,14 +240,48 @@ func (s *Server) dvbDelete(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad id", 400)
 		return
 	}
-	err = s.Mgr.UpdateConfig(func(c *model.Config) error {
-		for _, st := range c.Streams {
-			for _, u := range st.Sources {
-				if strings.EqualFold(strings.TrimSpace(u), fmt.Sprintf("dvb://%d", id)) {
-					return fmt.Errorf("channel %q still uses this adapter", st.Name)
-				}
+	force := r.URL.Query().Get("force") == "1"
+	// channels that use this adapter (source dvb://<id>)
+	var users []struct {
+		ID   int    `json:"id"`
+		Name string `json:"name"`
+	}
+	for _, st := range s.Mgr.Config().Streams {
+		for _, u := range st.Sources {
+			if strings.EqualFold(strings.TrimSpace(u), fmt.Sprintf("dvb://%d", id)) {
+				users = append(users, struct {
+					ID   int    `json:"id"`
+					Name string `json:"name"`
+				}{st.ID, st.Name})
+				break
 			}
 		}
+	}
+	if len(users) > 0 && !force {
+		// let the UI confirm before deleting the channels too
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(409)
+		writeJSON(w, map[string]any{"error": fmt.Sprintf("%d channel(s) use this adapter", len(users)), "channels": users, "needs_force": true})
+		return
+	}
+	for _, u := range users { // stop the channels first, then remove everything together
+		s.Mgr.Stop(u.ID)
+	}
+	err = s.Mgr.UpdateConfig(func(c *model.Config) error {
+		kept := c.Streams[:0]
+		for _, st := range c.Streams {
+			drop := false
+			for _, u := range st.Sources {
+				if strings.EqualFold(strings.TrimSpace(u), fmt.Sprintf("dvb://%d", id)) {
+					drop = true
+					break
+				}
+			}
+			if !drop {
+				kept = append(kept, st)
+			}
+		}
+		c.Streams = kept
 		for i, a := range c.Adapters {
 			if a.ID == id {
 				c.Adapters = append(c.Adapters[:i], c.Adapters[i+1:]...)
@@ -261,7 +295,8 @@ func (s *Server) dvbDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.Mgr.Relay.Reset(supervisor.DVBKey(id))
-	writeJSON(w, map[string]any{"ok": true})
+	s.Mgr.Event(false, "DVB adapter %d deleted (%d channels removed)", id, len(users))
+	writeJSON(w, map[string]any{"ok": true, "removed_channels": len(users)})
 }
 
 // dvbTest tunes for a few seconds and reports lock and signal.
