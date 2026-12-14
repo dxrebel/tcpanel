@@ -172,7 +172,7 @@ func (s *Server) remoteAction(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &q, 1024) {
 		return
 	}
-	if q.Action != "check" && q.Action != "install" {
+	if q.Action != "check" && q.Action != "install" && q.Action != "restart" {
 		http.Error(w, "unknown action", 400)
 		return
 	}

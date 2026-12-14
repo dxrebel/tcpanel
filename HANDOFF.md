@@ -212,3 +212,7 @@ Look: dark theme, green accent (#4ade80), Inter + Space Grotesk fonts, large tou
 
 ## 1.31 — delete a tuner together with its channels
 - dvbDelete: without force, returns 409 {channels:[{id,name}], needs_force:true} listing the channels that use the adapter. With ?force=1, stops and removes those channels and the adapter in one UpdateConfig. UI delAdapter() asks to confirm, lists the channels, then re-calls with force=1.
+
+## 1.33 — Restart button; running vs installed mismatch
+- Server showed "Running version: dev" while on-disk was 1.32 and update_available=false (so Install was greyed) and the Delete feature was missing: the running PROCESS was a stale dev build, on-disk BinPath was 1.32. Fix for user: systemctl restart tcpanel-agent.
+- Added remote "restart" action (allowed word -> systemctl restart tcpanel-agent) and a "Restart panel" button on the Updates page. When status.current (on-disk) != running, a note tells the user to Restart to run the installed version.

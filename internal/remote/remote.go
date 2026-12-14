@@ -110,7 +110,7 @@ func ReadStatus() Status {
 // Request is used by the panel: it only names the action.
 func Request(action string) error {
 	switch action {
-	case "check", "install", "diag":
+	case "check", "install", "diag", "restart":
 	default:
 		return errors.New("unknown action")
 	}
@@ -287,6 +287,10 @@ func RunAction(action string) error {
 		}
 		st.Current, st.Available, st.State = r.Tag, false, "installed"
 		st.Message = "Installed " + r.Tag + ". The panel restarts now (channels restart for a few seconds)."
+		writeStatus(st)
+		_ = exec.Command("systemctl", "restart", "tcpanel-agent").Run()
+	case "restart":
+		st.State, st.Message = "installed", "Restarting the panel to run the installed version."
 		writeStatus(st)
 		_ = exec.Command("systemctl", "restart", "tcpanel-agent").Run()
 	case "diag":

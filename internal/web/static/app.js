@@ -1147,9 +1147,11 @@ async function pageUpdates() {
       !s.configured ? h("div", {class: "errbox"}, "Updates are not set up yet. On the server run: sudo tcpanel-agent remote-setup  (it asks for the GitHub repo and a read-only token)") : null,
       s.message ? h("div", {class: s.state === "error" ? "errbox" : "okbox"}, s.message, s.diag_url && s.state === "diag_sent" ? h("span", {}, " ", h("a", {href: s.diag_url, target: "_blank", rel: "noopener"}, "Open issue")) : null) : null,
       s.notes && s.update_available ? h("div", {}, h("div", {class: "small mute"}, "What is new in " + s.latest), h("pre", {class: "cmd", style: "max-height:220px"}, s.notes)) : null,
+      (s.current && r.running && s.current !== r.running) ? h("div", {class: "errbox"}, `Version ${s.current} is installed on disk, but the running panel is ${r.running}. Click Restart to run the installed version.`) : null,
       h("div", {class: "actions", style: "justify-content:flex-start"},
         h("button", {class: "btn", onclick: () => act("check")}, "Check for update"),
-        h("button", {class: "btn primary", disabled: !(s.update_available), onclick: () => act("install")}, s.update_available ? `Install ${s.latest}` : "Install update")));
+        h("button", {class: "btn primary", disabled: !(s.update_available), onclick: () => act("install")}, s.update_available ? `Install ${s.latest}` : "Install update"),
+        h("button", {class: "btn", onclick: () => { if (confirm("Restart the panel now? Channels blip for a few seconds.")) act("restart"); }}, "Restart panel")));
   }
   await loadUp(); timer = setInterval(loadUp, 5000);
 }
