@@ -216,3 +216,6 @@ Look: dark theme, green accent (#4ade80), Inter + Space Grotesk fonts, large tou
 ## 1.33 — Restart button; running vs installed mismatch
 - Server showed "Running version: dev" while on-disk was 1.32 and update_available=false (so Install was greyed) and the Delete feature was missing: the running PROCESS was a stale dev build, on-disk BinPath was 1.32. Fix for user: systemctl restart tcpanel-agent.
 - Added remote "restart" action (allowed word -> systemctl restart tcpanel-agent) and a "Restart panel" button on the Updates page. When status.current (on-disk) != running, a note tells the user to Restart to run the installed version.
+
+## 1.34 — Split (Read UDP) defaults to HTTP-TS output
+- User: read a UDP/multicast input, list its programs, output each as HTTP by default (UDP still an option). Changed pageSplit default st.out "udp" -> "http_ts". Backend: empty program Output now defaults to http_ts (not udp); anyUDP/address numbering only counts explicit udp. The DVB scan page already defaulted to udp; left as is unless asked.

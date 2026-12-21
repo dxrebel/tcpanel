@@ -839,7 +839,7 @@ async function pageSplit(params) {
   await loadCfg();
   const st = {url: params.get("url") || "", nic: params.get("nic") || "", mode: "copy", prefix: "", first: "udp://239.20.1.1:5000", step: "port", outNic: "", profile: (CFG.profiles.find((p) => p.mode !== "copy") || {}).id || 0, gpu: "auto", start: true};
   let res = null, sel = new Set(), scanning = false, stopCount = null;
-  st.out = "udp";                     // default output for every channel
+  st.out = "http_ts";                 // default output for every channel (UDP optional)
   const rowOut = {}, rowName = {};     // per-channel output and name
   const det = new Set();               // channels whose PMT detail is open
   const outOf = (p) => rowOut[p.program] || st.out;

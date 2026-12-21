@@ -795,7 +795,7 @@ type splitReq struct {
 	Programs []struct {
 		Program int    `json:"program"`
 		Name    string `json:"name"`
-		Output  string `json:"output"` // udp, http_ts, hls, http_ts+hls (default: udp)
+		Output  string `json:"output"` // udp, http_ts, hls, http_ts+hls (default: http_ts)
 		Force   bool   `json:"force"`  // add even if this channel is already in the panel
 	} `json:"programs"`
 	Start bool `json:"start"`
@@ -819,7 +819,7 @@ func (s *Server) split(w http.ResponseWriter, r *http.Request) {
 	port, perr := strconv.Atoi(portS)
 	anyUDP := false
 	for _, p := range q.Programs {
-		if p.Output == "" || p.Output == "udp" {
+		if p.Output == "udp" { // empty output now defaults to HTTP-TS, not UDP
 			anyUDP = true
 		}
 	}
@@ -853,7 +853,7 @@ func (s *Server) split(w http.ResponseWriter, r *http.Request) {
 		}
 		outKind := p.Output
 		if outKind == "" {
-			outKind = "udp"
+			outKind = "http_ts" // default output is HTTP-TS; UDP is opt-in
 		}
 		var outs []model.Output
 		switch outKind {
