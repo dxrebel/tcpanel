@@ -1,1 +1,1 @@
-Re-running the installer now upgrades in place: it keeps your port, login and settings and just updates the program.
+Fix: HLS output failed on older system ffmpeg (independent_segments/temp_file). The panel now uses flags that match the ffmpeg version.
