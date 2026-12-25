@@ -1,1 +1,1 @@
-1.43: har channel start par live PMT se sahi ek video + audio PID khud nikalta hai (Astra #pnr jaisa). 2x speed / slow video / audio-missing fix - channel dobara banane ki zaroorat nahi, bas update + restart.
+1.44: Astra jaisa #pnr - relay ab UDP MPTS se sirf aapke program ka saaf single-program TS (SPTS) nikaalta hai, phir ffmpeg copy karta hai. 2x / slow video / audio-missing ka asli hal. Channel dobara banane ki zaroorat nahi - update + restart. Input address mein udp://...#pnr=5002 bhi likh sakte hain.
