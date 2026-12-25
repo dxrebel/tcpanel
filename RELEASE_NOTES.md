@@ -1,1 +1,1 @@
-1.45: HD channels jinke timestamps 2x/3x tez hote hain unko khud -itsscale se 1x par le aata hai (copy hi rehta hai, CPU nahi). Auto: koi copy channel 20s tak 2x/3x par atka to khud theek. Manual override bhi (Edit -> Speed/timing).
+1.46: auto timing fix ab sach mein chalta hai. 1.45 mein bug tha (copy mode profile par hota hai, st.Mode khaali), is liye 2x channels theek nahi ho rahe the. Ab har 2x/3x copy channel ~20s baad khud 1x par aa jata hai.
