@@ -878,6 +878,10 @@ func (m *Manager) runOnce(ctx context.Context, c *channel, plan *ffcmd.Plan, src
 	}
 }
 
+// autoTimingDelay is how long a channel must sit near a whole-number speed
+// before the auto -itsscale fix kicks in (a var so tests can shorten it).
+var autoTimingDelay = 20 * time.Second
+
 func parseProgress(r io.Reader, c *channel, lim model.Limits, reason chan<- string) {
 	sc := bufio.NewScanner(r)
 	slowSince := time.Time{}
@@ -903,10 +907,10 @@ func parseProgress(r io.Reader, c *channel, lim model.Limits, reason chan<- stri
 			// -itsscale = 1/round(speed) and restart so it plays at 1x.
 			if s >= 1.5 && c.timingScale() == 0 {
 				st := c.getStream()
-				if st.Mode == model.ModeCopy && st.ITSScale == 0 {
+				if st.ITSScale == 0 { // copy mode comes from the profile, not st.Mode
 					if fastSince.IsZero() {
 						fastSince = time.Now()
-					} else if time.Since(fastSince) > 20*time.Second {
+					} else if time.Since(fastSince) > autoTimingDelay {
 						// only when the speed sits close to a whole multiple
 						// (2x, 3x, 4x), so a genuinely borderline 1.5x is left alone
 						if factor := math.Round(s); factor >= 2 && factor <= 4 && math.Abs(s-factor) < 0.3 {
