@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -22,6 +24,7 @@ import (
 
 	"tcpanel/internal/ffcmd"
 	"tcpanel/internal/model"
+	"tcpanel/internal/scan"
 )
 
 type State string
@@ -122,6 +125,12 @@ type channel struct {
 	logTail []string
 	// cpuDecode is set when GPU decoding failed for this input (decoder "auto")
 	cpuDecode bool
+	// resolved program PIDs (one video + its audios), read from the live PMT at
+	// start when the channel has none stored. pidProg is the program they belong
+	// to; non-zero also means "already resolved" so we don't re-probe each restart.
+	pidProg int
+	pidV    int
+	pidA    []int
 }
 
 func New(ffmpeg string, env ffcmd.Env, cfg *model.Config, cfgPath string) *Manager {
@@ -561,6 +570,85 @@ func (c *channel) addLog(line string) {
 	c.mu.Unlock()
 }
 
+// resolvePIDs fills stream.VideoPID / stream.AudioPIDs for a plain copy of one
+// MPTS program that has no PIDs stored (older channels, or scans where the PMT
+// didn't reach the UI). It reads the live PMT once and caches the result on the
+// channel. With PIDs set, the builder maps exactly one video + the chosen audio
+// by PID, so ffmpeg never touches the program's second video (the 2x cause).
+func (m *Manager) resolvePIDs(c *channel, stream *model.Stream, srcIdx int) {
+	if stream.Program <= 0 || stream.VideoPID > 0 {
+		return // whole input, or PIDs already known
+	}
+	if stream.VideoMap != "" || stream.AudioMap != "" { // user picked maps by hand
+		return
+	}
+	// use the cached resolution if it is for this same program
+	c.mu.Lock()
+	if c.pidProg == stream.Program && c.pidV > 0 {
+		stream.VideoPID, stream.AudioPIDs = c.pidV, c.pidA
+		c.mu.Unlock()
+		return
+	}
+	c.mu.Unlock()
+
+	if srcIdx >= len(stream.Sources) {
+		srcIdx = 0
+	}
+	src := ""
+	if srcIdx < len(stream.Sources) {
+		src = stream.Sources[srcIdx]
+	}
+	// only MPTS transport inputs carry a PMT we can read directly. For UDP/RTP
+	// read a second copy only when it is multicast (many listeners are fine);
+	// for unicast a second socket would steal packets from the relay, so skip
+	// it and keep the whole-program fallback.
+	switch {
+	case strings.HasPrefix(src, "http://"), strings.HasPrefix(src, "https://"),
+		strings.HasPrefix(src, "/"):
+	case strings.HasPrefix(src, "udp://"), strings.HasPrefix(src, "rtp://"):
+		if !isMulticastURL(src) {
+			return
+		}
+	default:
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	info, err := scan.ReadInfo(ctx, src, stream.InputNIC, 7*time.Second)
+	if err != nil {
+		c.addLog("PID resolve: " + err.Error())
+		return
+	}
+	pi := info.PMT[stream.Program]
+	if pi == nil || len(pi.Video) == 0 {
+		return // keep the whole-program fallback
+	}
+	vpid := pi.Video[0].PID
+	apids := make([]int, 0, len(pi.Audio))
+	for _, a := range pi.Audio {
+		apids = append(apids, a.PID)
+	}
+	c.mu.Lock()
+	c.pidProg, c.pidV, c.pidA = stream.Program, vpid, apids
+	c.mu.Unlock()
+	stream.VideoPID, stream.AudioPIDs = vpid, apids
+	c.addLog(fmt.Sprintf("program %d: video 0x%x, %d audio track(s) from PMT", stream.Program, vpid, len(apids)))
+}
+
+// isMulticastURL reports whether a udp:// / rtp:// URL targets a multicast group.
+func isMulticastURL(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return false
+	}
+	host := strings.TrimPrefix(u.Host, "@")
+	if h, _, e := net.SplitHostPort(host); e == nil {
+		host = h
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsMulticast()
+}
+
 func (m *Manager) loop(ctx context.Context, c *channel) {
 	id := c.getStream().ID
 	defer m.Relay.Detach(id)
@@ -581,6 +669,12 @@ func (m *Manager) loop(ctx context.Context, c *channel) {
 			stream.Decoder = "cpu"
 		}
 		c.mu.Unlock()
+		// For a copy of one MPTS program with no stored video PID, read the
+		// program's real PMT from the live stream and map exactly one video +
+		// its audios by PID. This is what Astra does with #pnr=: it avoids
+		// mapping the program's second video, which made ffmpeg process both
+		// and run at 2x with A/V drift.
+		m.resolvePIDs(c, &stream, src)
 		p, err := m.Config().Effective(stream)
 		var plan *ffcmd.Plan
 		if err == nil {
