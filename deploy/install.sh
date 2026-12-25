@@ -14,6 +14,21 @@ die(){ echo -e "${R}xx${N} $*"; exit 1; }
 . /etc/os-release; say "System: $PRETTY_NAME"
 [ -f tcpanel-agent ] || die "tcpanel-agent binary not found next to install.sh"
 
+# The agent binary is statically linked (no glibc dependency), so the SAME
+# binary runs on Ubuntu 18.04, 20.04, 22.04 and 24.04. We detect the version
+# only to pick the right packages and to know if the NVENC build is supported.
+UBU="${VERSION_ID:-}"
+case "$UBU" in
+  18.04|20.04|22.04|24.04) say "Detected Ubuntu $UBU (supported)";;
+  "") warn "Could not read the OS version; assuming a Debian/Ubuntu-like system";;
+  *) warn "Ubuntu $UBU is not one we test (18/20/22/24). The static binary should still run; system ffmpeg will be used.";;
+esac
+if ldd tcpanel-agent 2>&1 | grep -q "not a dynamic executable"; then
+  say "Agent binary: static (runs on 18/20/22/24)"
+else
+  warn "Agent binary is NOT static; it may not run on a different Ubuntu version than it was built on"
+fi
+
 # ---------- GPUs ----------
 if command -v nvidia-smi >/dev/null; then
   say "GPUs (driver $(nvidia-smi --query-gpu=driver_version --format=csv,noheader | head -1)):"
@@ -86,6 +101,7 @@ else
   echo "   2) Use the system ffmpeg - fine for copy / CPU test (no GPU transcode)"
   read -rp "Choose [2]: " FM; FM=${FM:-2}
   if [ "$FM" = 1 ]; then
+    [ "$UBU" = 20.04 ] || warn "The NVENC build script is written for Ubuntu 20.04; on $UBU it may need changes. For a copy/CPU test, choose 2 instead."
     ./build-ffmpeg-ubuntu20.sh
     FFMPEG_BIN=/opt/tcpanel/ffmpeg/bin/ffmpeg; FFPROBE_BIN=/opt/tcpanel/ffmpeg/bin/ffprobe
   else
