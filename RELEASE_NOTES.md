@@ -1,1 +1,1 @@
-New per-channel Audio track option: if a channel plays with no sound, pick Track 2/3 to use a different audio track.
+Fix: channels from programs that carry two video PIDs ran at 2x with broken/no audio. Copy now takes exactly one video and one audio by their PID. Re-add such channels via Split to apply it.
