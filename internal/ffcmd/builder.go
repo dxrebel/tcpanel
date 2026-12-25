@@ -207,16 +207,27 @@ func Build(s model.Stream, p model.Profile, gpu int, sourceIdx int, env Env) (*P
 	}
 
 	// ---------- maps + codecs for the tee output ----------
-	if transcode {
+	// For a plain copy of one program of an MPTS, map the WHOLE program
+	// (0:p:N) instead of 0:p:N:v:0 + 0:p:N:a:0. Older ffmpeg mis-handles the
+	// per-type program specifier (it mapped every video of the program and
+	// dropped the audio -> "2 videos, no audio"); 0:p:N works everywhere and
+	// the per-output tee select trims it to one video + audio.
+	wholeCopy := !transcode && mode == model.ModeCopy && s.Program > 0 &&
+		s.VideoMap == "" && s.AudioMap == "" && s.SubtitleMap == ""
+	switch {
+	case transcode:
 		for _, l := range vLabels {
 			a = append(a, "-map", l)
 		}
-	} else {
+		a = append(a, "-map", aSel+optional(aSel))
+	case wholeCopy:
+		a = append(a, "-map", fmt.Sprintf("0:p:%d", s.Program))
+	default:
 		a = append(a, "-map", vSel)
-	}
-	a = append(a, "-map", aSel+optional(aSel))
-	if sSel != "" {
-		a = append(a, "-map", sSel+optional(sSel))
+		a = append(a, "-map", aSel+optional(aSel))
+		if sSel != "" {
+			a = append(a, "-map", sSel+optional(sSel))
+		}
 	}
 
 	if transcode {

@@ -229,3 +229,6 @@ Look: dark theme, green accent (#4ade80), Inter + Space Grotesk fonts, large tou
 
 ## 1.39 — HLS flags for old ffmpeg
 - Old distro ffmpeg (<4.3) rejected hls_flags independent_segments / temp_file ("Unable to parse option value"). hlsFlags(modern,extra) now uses only delete_segments on old ffmpeg, adds independent_segments+temp_file (and program_date_time for timeshift) on modern. Gated by env.StatsPeriod. The mp3/0-channel "could not find codec parameters" line is a harmless probe warning (that junk stream is not mapped; copy maps v:0,a:0).
+
+## 1.40 — fix copy mapping: 2 videos / no audio on MPTS program
+- Server (old ffmpeg) copy of one MPTS program gave 2 video streams and no audio: ffmpeg mis-handled -map 0:p:N:v:0 / 0:p:N:a:0 (mapped all program videos, dropped audio). Fix: for plain copy of a program (Program>0, default maps), map the whole program (-map 0:p:N); the per-output tee select (v:0,a for TS, v:0,a:0 for HLS) trims to one video + audio. Verified: a 2-video program -> output 1 video + 1 audio with audio kept. Also lowers CPU (only one video copied). Transcode and audio-change paths unchanged.
