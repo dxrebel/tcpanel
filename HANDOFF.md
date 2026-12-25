@@ -226,3 +226,6 @@ Look: dark theme, green accent (#4ade80), Inter + Space Grotesk fonts, large tou
 ## 1.38 — installer upgrade-in-place
 - Re-running install.sh on an existing install now detects it and offers "Upgrade in place": keeps settings.json (port, login), config, logos; only swaps the binary + units (preserving the -ffmpeg path from the old service) and restarts. No re-asking port/user/pass; no "port 8899 used by tcpanel-agent" rejection. Decline -> fresh setup, and the service is stopped first so the port frees.
 - Panel self-update (Updates page) already preserved config; this covers the manual re-install path too.
+
+## 1.39 — HLS flags for old ffmpeg
+- Old distro ffmpeg (<4.3) rejected hls_flags independent_segments / temp_file ("Unable to parse option value"). hlsFlags(modern,extra) now uses only delete_segments on old ffmpeg, adds independent_segments+temp_file (and program_date_time for timeshift) on modern. Gated by env.StatsPeriod. The mp3/0-channel "could not find codec parameters" line is a harmless probe warning (that junk stream is not mapped; copy maps v:0,a:0).

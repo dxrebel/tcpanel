@@ -73,6 +73,20 @@ var x264Preset = map[string]string{"p1": "ultrafast", "p2": "superfast", "p3": "
 
 func isNVENC(c string) bool { return strings.HasSuffix(c, "_nvenc") }
 
+// hlsFlags returns the hls_flags for this ffmpeg. Older ffmpeg (no -stats_period,
+// i.e. < 4.3) rejects independent_segments / temp_file, so use only
+// delete_segments there.
+func hlsFlags(modern bool, extra string) string {
+	f := "delete_segments"
+	if modern {
+		f += "+independent_segments+temp_file"
+	}
+	if extra != "" {
+		f += "+" + extra
+	}
+	return f
+}
+
 // Build makes the FFmpeg arguments. sourceIdx picks URL #1, #2 ... (failover).
 func Build(s model.Stream, p model.Profile, gpu int, sourceIdx int, env Env) (*Plan, error) {
 	if err := validate(s, p); err != nil {
@@ -726,8 +740,8 @@ func teeSlaves(s model.Stream, nv int, subs bool, audioCodec string, env Env) ([
 				dir = filepath.Join(base, "fmp4")
 				typ = ":hls_segment_type=fmp4"
 			}
-			hopt := fmt.Sprintf("f=hls:onfail=ignore:hls_time=%d:hls_list_size=%d:hls_flags=delete_segments+independent_segments+temp_file%s",
-				secs(o.Seconds, 2), secs(o.List, 5), typ)
+			hopt := fmt.Sprintf("f=hls:onfail=ignore:hls_time=%d:hls_list_size=%d:hls_flags=%s%s",
+				secs(o.Seconds, 2), secs(o.List, 5), hlsFlags(env.StatsPeriod, ""), typ)
 			if v < 0 && nv > 1 {
 				var parts []string
 				for k := 0; k < nv; k++ {
@@ -772,8 +786,8 @@ func teeSlaves(s model.Stream, nv int, subs bool, audioCodec string, env Env) ([
 	}
 	if s.Timeshift > 0 { // rolling HLS window viewers can seek back in
 		list := (s.Timeshift+1)/2 + 1
-		out = append(out, fmt.Sprintf("[f=hls:onfail=ignore:hls_time=2:hls_list_size=%d:hls_flags=delete_segments+independent_segments+program_date_time+temp_file:select=\\'v:0,a:0\\']%s/timeshift/index.m3u8",
-			list, base))
+		out = append(out, fmt.Sprintf("[f=hls:onfail=ignore:hls_time=2:hls_list_size=%d:hls_flags=%s:select=\\'v:0,a:0\\']%s/timeshift/index.m3u8",
+			list, hlsFlags(env.StatsPeriod, "program_date_time"), base))
 	}
 	return out, nil
 }
