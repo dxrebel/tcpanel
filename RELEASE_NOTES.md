@@ -1,1 +1,1 @@
-Fix: on servers with an older system ffmpeg, channels failed with 'Unrecognized option stats_period'. The panel now only uses that option on ffmpeg 4.3+.
+Re-running the installer now upgrades in place: it keeps your port, login and settings and just updates the program.
