@@ -28,7 +28,9 @@ type Env struct {
 	HTTPTSBase int    // first local UDP port for HTTP-TS fan-out (default 30000)
 	// UDPIn, when set, turns a resolved UDP input (udp://@host:port?...) and
 	// card IP into a local relay URL, so many channels can share one input.
-	UDPIn func(resolved, nicIP string) (string, error)
+	// program > 0 asks the relay to hand back a clean single-program TS (SPTS)
+	// for that program only (Astra #pnr style); 0 forwards the whole input.
+	UDPIn func(resolved, nicIP string, program int) (string, error)
 	// DVBIn turns dvb://<adapter id> into a local relay URL (tunes on first use).
 	DVBIn func(src string) (string, error)
 	// StatsPeriod is true when this ffmpeg supports -stats_period (>= 4.3).
@@ -176,7 +178,7 @@ func Build(s model.Stream, p model.Profile, gpu int, sourceIdx int, env Env) (*P
 				"-hwaccel_output_format", "cuda", "-extra_hw_frames", "4")
 		}
 	}
-	src, inOpts, err := inputURL(s.Sources[sourceIdx], s.InputNIC, s.InputOpts, env.UDPIn, env.DVBIn)
+	src, inOpts, progFiltered, err := inputURL(s.Sources[sourceIdx], s.InputNIC, s.Program, s.InputOpts, env.UDPIn, env.DVBIn)
 	if err != nil {
 		return nil, err
 	}
@@ -192,8 +194,19 @@ func Build(s model.Stream, p model.Profile, gpu int, sourceIdx int, env Env) (*P
 	}
 
 	// ---------- stream selection ----------
-	vSel := specFor(s.Program, orDefault(s.VideoMap, "v:0"))
-	aSel := specFor(s.Program, orDefault(s.AudioMap, "a:0"))
+	// When the relay already handed us a clean single-program TS (progFiltered),
+	// the input has one program, so plain global specifiers (0:v:0, 0:a:N) pick
+	// the right streams. We ignore s.Program for mapping to avoid 0:p:N quirks.
+	selProg := s.Program
+	if progFiltered {
+		selProg = 0
+	}
+	audMap := orDefault(s.AudioMap, "a:0")
+	if progFiltered && s.AudioMap == "" && s.AudioTrack > 0 {
+		audMap = fmt.Sprintf("a:%d", s.AudioTrack-1) // pick the chosen audio of the SPTS
+	}
+	vSel := specFor(selProg, orDefault(s.VideoMap, "v:0"))
+	aSel := specFor(selProg, audMap)
 	sSel := ""
 	if p.SubtitleCopy && s.SubtitleMap != "" {
 		sSel = specFor(s.Program, s.SubtitleMap)
@@ -231,9 +244,11 @@ func Build(s model.Stream, p model.Profile, gpu int, sourceIdx int, env Env) (*P
 	// per-type program specifier (it mapped every video of the program and
 	// dropped the audio -> "2 videos, no audio"); 0:p:N works everywhere and
 	// the per-output tee select trims it to one video + audio.
+	// progFiltered already gave us a one-program SPTS, so no PID/program trimming
+	// is needed here; map v:0 + the chosen audio directly (the default case).
 	defaultMaps := s.VideoMap == "" && s.AudioMap == "" && s.SubtitleMap == ""
-	byPID := !transcode && mode == model.ModeCopy && defaultMaps && s.VideoPID > 0
-	wholeCopy := !transcode && mode == model.ModeCopy && s.Program > 0 && defaultMaps && !byPID
+	byPID := !progFiltered && !transcode && mode == model.ModeCopy && defaultMaps && s.VideoPID > 0
+	wholeCopy := !progFiltered && !transcode && mode == model.ModeCopy && s.Program > 0 && defaultMaps && !byPID
 	switch {
 	case transcode:
 		for _, l := range vLabels {
@@ -316,7 +331,7 @@ func Build(s model.Stream, p model.Profile, gpu int, sourceIdx int, env Env) (*P
 	}
 	a = append(a, "-max_muxing_queue_size", "2048")
 
-	slaves, err := teeSlaves(s, nv, sSel != "", firstAudio(p, mode), env)
+	slaves, err := teeSlaves(s, nv, sSel != "", firstAudio(p, mode), progFiltered, env)
 	if err != nil {
 		return nil, err
 	}
@@ -368,19 +383,21 @@ func specFor(program int, m string) string {
 	return "0:" + m
 }
 
-func inputURL(src, nic string, io *model.InputOptions, udpIn func(string, string) (string, error), dvbIn func(string) (string, error)) (string, []string, error) {
+func inputURL(src, nic string, program int, io *model.InputOptions, udpIn func(string, string, int) (string, error), dvbIn func(string) (string, error)) (string, []string, bool, error) {
 	var opts []string
+	filtered := false
 	low := strings.ToLower(src)
 	switch {
 	case strings.HasPrefix(low, "udp://"), strings.HasPrefix(low, "rtp://"):
 		u, nicIP, err := ResolveUDP(src, nic, 15) // no packets for 15 s = FFmpeg stops with a clear error
 		if err != nil {
-			return "", nil, err
+			return "", nil, false, err
 		}
 		if udpIn != nil {
-			if u, err = udpIn(u, nicIP); err != nil {
-				return "", nil, err
+			if u, err = udpIn(u, nicIP, program); err != nil {
+				return "", nil, false, err
 			}
+			filtered = program > 0 // the relay hands back a clean single-program TS
 		}
 		src = u
 		opts = append(opts, "-analyzeduration", "3000000", "-probesize", "5000000")
@@ -410,12 +427,12 @@ func inputURL(src, nic string, io *model.InputOptions, udpIn func(string, string
 		}
 	case strings.HasPrefix(low, "dvb://"):
 		if _, err := strconv.Atoi(strings.TrimPrefix(low, "dvb://")); err != nil {
-			return "", nil, fmt.Errorf("DVB input must look like dvb://<adapter id>, got %q", src)
+			return "", nil, false, fmt.Errorf("DVB input must look like dvb://<adapter id>, got %q", src)
 		}
 		if dvbIn != nil {
 			u, err := dvbIn(src)
 			if err != nil {
-				return "", nil, err
+				return "", nil, false, err
 			}
 			src = u
 		} else {
@@ -430,7 +447,7 @@ func inputURL(src, nic string, io *model.InputOptions, udpIn func(string, string
 	case strings.HasPrefix(low, "/dev/video"):
 		opts = append(opts, "-f", "v4l2")
 	}
-	return src, opts, nil
+	return src, opts, filtered, nil
 }
 
 // xaccelPos converts XAccel/overlay style W-w into overlay_cuda names.
@@ -700,7 +717,7 @@ func videoCodecArgs(i int, v model.VideoEncoder, p model.Profile) []string {
 }
 
 // teeSlaves builds the "[options]target" list for the tee muxer.
-func teeSlaves(s model.Stream, nv int, subs bool, audioCodec string, env Env) ([]string, error) {
+func teeSlaves(s model.Stream, nv int, subs bool, audioCodec string, progFiltered bool, env Env) ([]string, error) {
 	var out []string
 	id := strconv.Itoa(s.ID)
 	base := filepath.Join(env.WorkDir, "stream", id)
@@ -711,7 +728,7 @@ func teeSlaves(s model.Stream, nv int, subs bool, audioCodec string, env Env) ([
 	// audSpec: which audio the selects carry. 0 = all (TS) or first (HLS/etc);
 	// 1,2,3 = only that track (1-based), to skip a silent/broken first audio.
 	audSpec := func(all bool) string {
-		if s.AudioTrack > 0 && !copyByPID(s) {
+		if s.AudioTrack > 0 && !copyByPID(s) && !progFiltered {
 			return fmt.Sprintf("a:%d", s.AudioTrack-1)
 		}
 		if all {

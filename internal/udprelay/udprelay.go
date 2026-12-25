@@ -19,6 +19,8 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+
+	"tcpanel/internal/tsfilter"
 )
 
 type Relay struct {
@@ -30,6 +32,15 @@ type Relay struct {
 type user struct {
 	key  string
 	port int
+	prog int              // selected program number, 0 = whole input
+	filt *tsfilter.Filter // single-program extractor when prog > 0
+}
+
+// consumer is one local target: where to send, and an optional per-consumer
+// program extractor that trims the input to one program (Astra #pnr style).
+type consumer struct {
+	addr *net.UDPAddr
+	filt *tsfilter.Filter
 }
 
 type source struct {
@@ -38,7 +49,7 @@ type source struct {
 	rd      io.ReadCloser // any other TS reader (DVB tuner)
 	out     *net.UDPConn
 	mu      sync.Mutex
-	targets map[int]*net.UDPAddr
+	targets map[int]*consumer
 	bytes   atomic.Int64
 	kbps    atomic.Int64
 	packets atomic.Int64
@@ -56,6 +67,13 @@ func New() *Relay {
 // udp://@192.168.22.39:40309?...; nicIP is the card for multicast joins.
 // Calling it again with the same input keeps the same local port.
 func (r *Relay) Attach(id int, src, nicIP string, timeoutSec int) (string, error) {
+	return r.AttachProg(id, src, nicIP, 0, timeoutSec)
+}
+
+// AttachProg is Attach that also trims the stream to one program (prog > 0),
+// handing the consumer a clean single-program TS (SPTS) instead of the whole
+// MPTS. prog == 0 forwards everything, exactly like Attach.
+func (r *Relay) AttachProg(id int, src, nicIP string, prog, timeoutSec int) (string, error) {
 	host, port, err := hostPort(src)
 	if err != nil {
 		return "", err
@@ -88,8 +106,16 @@ func (r *Relay) Attach(id int, src, nicIP string, timeoutSec int) (string, error
 		u = &user{key: key, port: p}
 		r.users[id] = u
 	}
+	if u.prog != prog { // program chosen or changed: (re)make the extractor
+		u.prog = prog
+		if prog > 0 {
+			u.filt = tsfilter.New(prog)
+		} else {
+			u.filt = nil
+		}
+	}
 	s.mu.Lock()
-	s.targets[id] = &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: u.port}
+	s.targets[id] = &consumer{addr: &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: u.port}, filt: u.filt}
 	s.mu.Unlock()
 	return localURL(u.port, timeoutSec), nil
 }
@@ -122,7 +148,7 @@ func (r *Relay) AttachReader(id int, key string, open func() (io.ReadCloser, err
 			return "", err
 		}
 		_ = out.SetWriteBuffer(16 << 20)
-		s = &source{key: key, rd: rd, out: out, targets: map[int]*net.UDPAddr{}, done: make(chan struct{})}
+		s = &source{key: key, rd: rd, out: out, targets: map[int]*consumer{}, done: make(chan struct{})}
 		dead := s
 		s.onDead = func() { // reader failed: drop it so the next Attach opens it again
 			r.mu.Lock()
@@ -148,7 +174,7 @@ func (r *Relay) AttachReader(id int, key string, open func() (io.ReadCloser, err
 		r.users[id] = u
 	}
 	s.mu.Lock()
-	s.targets[id] = &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: u.port}
+	s.targets[id] = &consumer{addr: &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: u.port}}
 	s.mu.Unlock()
 	return localURL(u.port, timeoutSec), nil
 }
@@ -157,7 +183,7 @@ func (r *Relay) AttachReader(id int, key string, open func() (io.ReadCloser, err
 func (s *source) readStream() {
 	buf := make([]byte, 188*7*64)
 	have := 0
-	var list []*net.UDPAddr
+	var list []*consumer
 	for {
 		n, err := s.rd.Read(buf[have:])
 		if err != nil {
@@ -187,8 +213,14 @@ func (s *source) readStream() {
 			}
 			s.mu.Unlock()
 			for p := off; p < end; p += 1316 {
-				for _, a := range list {
-					_, _ = s.out.WriteToUDP(buf[p:p+1316], a)
+				for _, c := range list {
+					if c.filt != nil {
+						if b := c.filt.Filter(buf[p : p+1316]); len(b) > 0 {
+							_, _ = s.out.WriteToUDP(b, c.addr)
+						}
+						continue
+					}
+					_, _ = s.out.WriteToUDP(buf[p:p+1316], c.addr)
 				}
 			}
 		}
@@ -325,7 +357,7 @@ func open(key, host, port, nicIP string) (*source, error) {
 		return nil, err
 	}
 	_ = out.SetWriteBuffer(16 << 20)
-	s := &source{key: key, conn: conn, out: out, targets: map[int]*net.UDPAddr{}, done: make(chan struct{})}
+	s := &source{key: key, conn: conn, out: out, targets: map[int]*consumer{}, done: make(chan struct{})}
 	go s.read()
 	go s.rate()
 	return s, nil
@@ -333,7 +365,7 @@ func open(key, host, port, nicIP string) (*source, error) {
 
 func (s *source) read() {
 	buf := make([]byte, 65536)
-	var list []*net.UDPAddr
+	var list []*consumer
 	for {
 		n, _, err := s.conn.ReadFromUDP(buf)
 		if err != nil {
@@ -366,8 +398,14 @@ func (s *source) read() {
 			list = append(list, a)
 		}
 		s.mu.Unlock()
-		for _, a := range list {
-			_, _ = s.out.WriteToUDP(data, a)
+		for _, c := range list {
+			if c.filt != nil {
+				if b := c.filt.Filter(data); len(b) > 0 {
+					_, _ = s.out.WriteToUDP(b, c.addr)
+				}
+				continue
+			}
+			_, _ = s.out.WriteToUDP(data, c.addr)
 		}
 	}
 }

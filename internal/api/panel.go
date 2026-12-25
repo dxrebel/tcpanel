@@ -238,6 +238,14 @@ func (s *Server) saveStream(w http.ResponseWriter, r *http.Request) {
 	var clean []string
 	for _, src := range st.Sources {
 		if src = strings.TrimSpace(src); src != "" {
+			// Astra-style program pick in the address: udp://...#pnr=5002
+			// (also #program=). Move it to st.Program and drop it from the URL.
+			if base, pnr, ok := splitPNR(src); ok {
+				src = base
+				if st.Program == 0 {
+					st.Program = pnr
+				}
+			}
 			clean = append(clean, normalizeSource(src))
 		}
 	}
@@ -319,6 +327,25 @@ func isMulticastURL(u string) bool {
 }
 
 // normalizeSource turns "239.1.1.1:1234" into "udp://@239.1.1.1:1234".
+// splitPNR pulls an Astra-style program selector (#pnr=N or #program=N) off an
+// input URL. It returns the URL without the fragment, the program number, and
+// whether one was found.
+func splitPNR(src string) (string, int, bool) {
+	i := strings.Index(src, "#")
+	if i < 0 {
+		return src, 0, false
+	}
+	frag := src[i+1:]
+	for _, key := range []string{"pnr=", "program=", "sid="} {
+		if strings.HasPrefix(strings.ToLower(frag), key) {
+			if n, err := strconv.Atoi(strings.TrimSpace(frag[len(key):])); err == nil && n > 0 {
+				return src[:i], n, true
+			}
+		}
+	}
+	return src, 0, false
+}
+
 func normalizeSource(src string) string {
 	if !strings.Contains(src, "://") && !strings.HasPrefix(src, "/") && !strings.HasPrefix(src, "decklink:") {
 		if host, _, err := net.SplitHostPort(src); err == nil && net.ParseIP(host) != nil {

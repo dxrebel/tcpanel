@@ -598,17 +598,12 @@ func (m *Manager) resolvePIDs(c *channel, stream *model.Stream, srcIdx int) {
 	if srcIdx < len(stream.Sources) {
 		src = stream.Sources[srcIdx]
 	}
-	// only MPTS transport inputs carry a PMT we can read directly. For UDP/RTP
-	// read a second copy only when it is multicast (many listeners are fine);
-	// for unicast a second socket would steal packets from the relay, so skip
-	// it and keep the whole-program fallback.
+	// UDP/RTP inputs are trimmed to one program by the relay (clean SPTS), so
+	// no PID resolve is needed here. Only http/file MPTS, which do not go
+	// through the relay, still need their program's PIDs read from the PMT.
 	switch {
 	case strings.HasPrefix(src, "http://"), strings.HasPrefix(src, "https://"),
 		strings.HasPrefix(src, "/"):
-	case strings.HasPrefix(src, "udp://"), strings.HasPrefix(src, "rtp://"):
-		if !isMulticastURL(src) {
-			return
-		}
 	default:
 		return
 	}
@@ -653,7 +648,7 @@ func (m *Manager) loop(ctx context.Context, c *channel) {
 	id := c.getStream().ID
 	defer m.Relay.Detach(id)
 	env := m.Env
-	env.UDPIn = func(u, nic string) (string, error) { return m.Relay.Attach(id, u, nic, 15) }
+	env.UDPIn = func(u, nic string, prog int) (string, error) { return m.Relay.AttachProg(id, u, nic, prog, 15) }
 	env.DVBIn = func(src string) (string, error) { return m.DVBAttach(id, src, 15) }
 	backoff := time.Second
 	src := 0
