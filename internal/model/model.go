@@ -245,6 +245,11 @@ type Stream struct {
 	// break A/V timing). AudioPIDs is every audio PID, in PMT order.
 	VideoPID     int      `json:"video_pid"`
 	AudioPIDs    []int    `json:"audio_pids"`
+	// ITSScale scales input timestamps (-itsscale). Some HD H.264 feeds stamp
+	// their PTS at 2x/3x real-time, so a plain copy runs at 2x/3x and plays
+	// slow; 0.5 or 0.333 brings it back to 1x. 0 = no scaling (auto-set by the
+	// supervisor when it sees a copy channel stuck above ~1.5x).
+	ITSScale     float64  `json:"its_scale,omitempty"`
 	SubtitleMap  string   `json:"subtitle_map"` // s:0?
 	ServiceID    int      `json:"service_id"`
 	ServiceType  string   `json:"service_type"` // digital_tv, digital_radio, hevc_digital_hdtv ...

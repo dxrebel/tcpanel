@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math"
 	"net"
 	"net/url"
 	"os"
@@ -131,6 +132,21 @@ type channel struct {
 	pidProg int
 	pidV    int
 	pidA    []int
+	// autoScale is an -itsscale value the supervisor set on its own after seeing
+	// this copy channel stuck above ~1.5x (a feed whose PTS run fast). 0 = none.
+	autoScale float64
+}
+
+func (c *channel) timingScale() float64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.autoScale
+}
+
+func (c *channel) setAutoScale(v float64) {
+	c.mu.Lock()
+	c.autoScale = v
+	c.mu.Unlock()
 }
 
 func New(ffmpeg string, env ffcmd.Env, cfg *model.Config, cfgPath string) *Manager {
@@ -248,9 +264,14 @@ func (m *Manager) UpdateConfig(f func(*model.Config) error) error {
 			}
 		}
 		if !sameJSON(procKey(c.getStream()), procKey(*ns)) || !sameJSON(oldEff, newEff) {
+			old := c.getStream()
+			inputChanged := !sameJSON(old.Sources, ns.Sources) || old.Program != ns.Program || old.Mode != ns.Mode
 			c.setStream(*ns)
 			c.mu.Lock()
 			c.cpuDecode = false // try the GPU decoder again after an edit
+			if inputChanged || ns.ITSScale != 0 {
+				c.autoScale = 0 // re-learn the timing for a new input (or honor a manual value)
+			}
 			c.mu.Unlock()
 			restart = append(restart, id)
 		}
@@ -670,6 +691,11 @@ func (m *Manager) loop(ctx context.Context, c *channel) {
 		// mapping the program's second video, which made ffmpeg process both
 		// and run at 2x with A/V drift.
 		m.resolvePIDs(c, &stream, src)
+		if stream.ITSScale == 0 { // apply an auto timing fix if one was learned
+			if sc := c.timingScale(); sc > 0 {
+				stream.ITSScale = sc
+			}
+		}
 		p, err := m.Config().Effective(stream)
 		var plan *ffcmd.Plan
 		if err == nil {
@@ -855,6 +881,7 @@ func (m *Manager) runOnce(ctx context.Context, c *channel, plan *ffcmd.Plan, src
 func parseProgress(r io.Reader, c *channel, lim model.Limits, reason chan<- string) {
 	sc := bufio.NewScanner(r)
 	slowSince := time.Time{}
+	fastSince := time.Time{}
 	var fps, speed, br float64
 	for sc.Scan() {
 		k, v, ok := strings.Cut(sc.Text(), "=")
@@ -871,6 +898,30 @@ func parseProgress(r io.Reader, c *channel, lim model.Limits, reason chan<- stri
 		case "progress":
 			f, s, b := fps, speed, br
 			c.set(func(st *Status) { st.FPS, st.Speed, st.BitrateK = f, s, b })
+			// A plain copy stuck well above 1x means the feed's PTS run fast
+			// (common on HD H.264 channels). After it stays fast a while, set
+			// -itsscale = 1/round(speed) and restart so it plays at 1x.
+			if s >= 1.5 && c.timingScale() == 0 {
+				st := c.getStream()
+				if st.Mode == model.ModeCopy && st.ITSScale == 0 {
+					if fastSince.IsZero() {
+						fastSince = time.Now()
+					} else if time.Since(fastSince) > 20*time.Second {
+						// only when the speed sits close to a whole multiple
+						// (2x, 3x, 4x), so a genuinely borderline 1.5x is left alone
+						if factor := math.Round(s); factor >= 2 && factor <= 4 && math.Abs(s-factor) < 0.3 {
+							c.setAutoScale(1 / factor)
+							select {
+							case reason <- fmt.Sprintf("auto timing fix: feed runs %.2fx, re-timing to 1x (itsscale %.3f)", s, 1/factor):
+							default:
+							}
+							return
+						}
+					}
+				}
+			} else if s < 1.4 {
+				fastSince = time.Time{}
+			}
 			slow := (lim.MinSpeed > 0 && s > 0 && s < lim.MinSpeed) || (lim.MinFPS > 0 && f > 0 && f < lim.MinFPS)
 			if slow {
 				if slowSince.IsZero() {

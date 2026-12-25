@@ -429,7 +429,7 @@ const INPUT_KINDS = {udp: "UDP", udp_multicast: "UDP multicast", rtp: "RTP", tcp
 
 function newStream() {
   return {id: 0, name: "", category: "", enabled: true, sources: [""], input_nic: "", program: 0, format_flags: ["genpts", "discardcorrupt"], gpu: "auto",
-    mode: "transcode", profile_id: 0, video_map: "", audio_map: "a:0", audio_track: 0, subtitle_map: "",
+    mode: "transcode", profile_id: 0, video_map: "", audio_map: "a:0", audio_track: 0, its_scale: 0, subtitle_map: "",
     custom: {name: "custom", mode: "transcode", speed: "low_latency", video: [{codec: "h264_nvenc", width: 1280, height: 720, rc: "cbr", bitrate_kbps: 3000}],
       keyframe_frames: 50, frame_rate: 0, deinterlace: true, audio: [{codec: "aac", bitrate_kbps: 128}], audio_channels: 2, audio_sample_rate: 48000, audio_volume: 1},
     overlay: null, outputs: [{type: "hls", variant: -1, seconds: 2, list: 5}], limits: {min_speed: 0.9, error_max: 0}};
@@ -564,6 +564,11 @@ async function pageEditor(idStr) {
       field("Which audio to send out",
         select([[0, "All tracks (default)"], [1, "Track 1"], [2, "Track 2"], [3, "Track 3"], [4, "Track 4"], [5, "Track 5"], [6, "Track 6"]], ed.audio_track || 0, (x) => { ed.audio_track = Number(x); schedulePreview(); }),
         "If a channel plays but has no sound, its first audio track may be silent — pick Track 2, 3 … until you hear it.")));
+    // input timing (fixes HD feeds whose PTS run fast, so copy plays at 2x/3x)
+    sections.push(h("section", {class: "card sect"}, h("h2", {}, "Speed / timing"),
+      field("If the stream runs faster than 1x",
+        select([[0, "Auto (fix by itself)"], [1, "Normal (no change)"], [0.5, "Halve ÷2 (for 2x feeds)"], [0.3333, "Third ÷3 (for 3x feeds)"]], ed.its_scale || 0, (x) => { ed.its_scale = Number(x); schedulePreview(); }),
+        "Some HD H.264 channels stamp their timestamps 2x/3x fast, so a copy plays at 2x/3x. Auto detects it and re-times to 1x; or force ÷2 / ÷3 yourself.")));
     // video
     if (isTx()) {
       const profOpts = [["custom", "Custom settings for this channel"], ...CFG.profiles.filter((p) => p.mode === "transcode" || p.mode === "transcode_logo").map((p) => [String(p.id), "Profile: " + p.name])];

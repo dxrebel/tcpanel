@@ -182,6 +182,9 @@ func Build(s model.Stream, p model.Profile, gpu int, sourceIdx int, env Env) (*P
 	if err != nil {
 		return nil, err
 	}
+	if s.ITSScale > 0 && s.ITSScale != 1 { // re-time a feed whose PTS run fast
+		a = append(a, "-itsscale", strconv.FormatFloat(s.ITSScale, 'g', 6, 64))
+	}
 	a = append(a, inOpts...)
 	a = append(a, "-i", src)
 	logoIn := -1
