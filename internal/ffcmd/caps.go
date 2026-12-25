@@ -2,6 +2,8 @@ package ffcmd
 
 import (
 	"os/exec"
+	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 )
@@ -17,6 +19,7 @@ type Caps struct {
 	FDKAAC      bool   `json:"libfdk_aac"`
 	Drawtext    bool   `json:"drawtext"` // overlay text (needs libfreetype + libharfbuzz)
 	Delogo      bool   `json:"delogo"`
+	StatsPeriod bool   `json:"stats_period"` // -stats_period (FFmpeg >= 4.3)
 	Problem     string `json:"problem,omitempty"`
 }
 
@@ -41,6 +44,7 @@ func Probe(path string) Caps {
 	}
 	c.Found = true
 	c.Version = strings.TrimSpace(strings.SplitN(string(v), "\n", 2)[0])
+	c.StatsPeriod = ffmpegHasStatsPeriod(c.Version)
 	enc, _ := exec.Command(path, "-hide_banner", "-encoders").Output()
 	fil, _ := exec.Command(path, "-hide_banner", "-filters").Output()
 	e, f := string(enc), string(fil)
@@ -64,3 +68,15 @@ func Probe(path string) Caps {
 
 // GPUUsable is true when FFmpeg can do the full GPU path.
 func (c Caps) GPUUsable() bool { return c.Found && c.NVENC && c.CUDAFilters }
+
+// ffmpegHasStatsPeriod returns true if the version supports -stats_period
+// (added in FFmpeg 4.3). Unparseable/git builds are treated as modern.
+func ffmpegHasStatsPeriod(ver string) bool {
+	m := regexp.MustCompile(`version\s+n?(\d+)\.(\d+)`).FindStringSubmatch(ver)
+	if m == nil {
+		return true // git/custom build: assume recent
+	}
+	maj, _ := strconv.Atoi(m[1])
+	min, _ := strconv.Atoi(m[2])
+	return maj > 4 || (maj == 4 && min >= 3)
+}

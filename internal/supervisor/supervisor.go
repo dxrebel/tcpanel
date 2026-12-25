@@ -125,6 +125,7 @@ type channel struct {
 }
 
 func New(ffmpeg string, env ffcmd.Env, cfg *model.Config, cfgPath string) *Manager {
+	env.StatsPeriod = ffcmd.Probe(ffmpeg).StatsPeriod
 	m := &Manager{FFmpeg: ffmpeg, Env: env, cfg: cfg, cfgPath: cfgPath, chans: map[int]*channel{}, Relay: udprelay.New()}
 	go m.sampleLoop()
 	go m.scheduleLoop()

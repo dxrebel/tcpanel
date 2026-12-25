@@ -219,3 +219,6 @@ Look: dark theme, green accent (#4ade80), Inter + Space Grotesk fonts, large tou
 
 ## 1.34 — Split (Read UDP) defaults to HTTP-TS output
 - User: read a UDP/multicast input, list its programs, output each as HTTP by default (UDP still an option). Changed pageSplit default st.out "udp" -> "http_ts". Backend: empty program Output now defaults to http_ts (not udp); anyUDP/address numbering only counts explicit udp. The DVB scan page already defaulted to udp; left as is unless asked.
+
+## 1.37 — fix old ffmpeg: -stats_period only on FFmpeg >= 4.3
+- Second server had a distro ffmpeg (<4.3) -> "Unrecognized option 'stats_period'" -> every channel restart-looped. caps.go detects version; Env.StatsPeriod gates the "-stats_period 5" flag; supervisor sets it from Probe. Older ffmpeg now works for copy/CPU.

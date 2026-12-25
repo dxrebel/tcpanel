@@ -31,6 +31,8 @@ type Env struct {
 	UDPIn func(resolved, nicIP string) (string, error)
 	// DVBIn turns dvb://<adapter id> into a local relay URL (tunes on first use).
 	DVBIn func(src string) (string, error)
+	// StatsPeriod is true when this ffmpeg supports -stats_period (>= 4.3).
+	StatsPeriod bool
 }
 
 // Plan is what the supervisor needs to start one channel.
@@ -120,7 +122,10 @@ func Build(s model.Stream, p model.Profile, gpu int, sourceIdx int, env Env) (*P
 		filepath.Join(base, "dash"), filepath.Join(base, "fmp4"), filepath.Join(base, "mss"), filepath.Join(base, "timeshift"),
 		filepath.Join(env.WorkDir, "rec", strconv.Itoa(s.ID))}}
 	a := []string{"-hide_banner", "-nostdin", "-y", "-loglevel", "info",
-		"-nostats", "-progress", "pipe:1", "-stats_period", "5"}
+		"-nostats", "-progress", "pipe:1"}
+	if env.StatsPeriod {
+		a = append(a, "-stats_period", "5") // older ffmpeg (<4.3) does not know this option
+	}
 
 	// ---------- input ----------
 	if len(s.FormatFlags) > 0 {
