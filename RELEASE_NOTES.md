@@ -1,1 +1,1 @@
-1.44: Astra jaisa #pnr - relay ab UDP MPTS se sirf aapke program ka saaf single-program TS (SPTS) nikaalta hai, phir ffmpeg copy karta hai. 2x / slow video / audio-missing ka asli hal. Channel dobara banane ki zaroorat nahi - update + restart. Input address mein udp://...#pnr=5002 bhi likh sakte hain.
+1.45: HD channels jinke timestamps 2x/3x tez hote hain unko khud -itsscale se 1x par le aata hai (copy hi rehta hai, CPU nahi). Auto: koi copy channel 20s tak 2x/3x par atka to khud theek. Manual override bhi (Edit -> Speed/timing).
