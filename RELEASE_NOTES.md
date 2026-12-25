@@ -1,1 +1,1 @@
-Fix: channels from programs that carry two video PIDs ran at 2x with broken/no audio. Copy now takes exactly one video and one audio by their PID. Re-add such channels via Split to apply it.
+1.43: har channel start par live PMT se sahi ek video + audio PID khud nikalta hai (Astra #pnr jaisa). 2x speed / slow video / audio-missing fix - channel dobara banane ki zaroorat nahi, bas update + restart.
