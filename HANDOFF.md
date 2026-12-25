@@ -232,3 +232,7 @@ Look: dark theme, green accent (#4ade80), Inter + Space Grotesk fonts, large tou
 
 ## 1.40 — fix copy mapping: 2 videos / no audio on MPTS program
 - Server (old ffmpeg) copy of one MPTS program gave 2 video streams and no audio: ffmpeg mis-handled -map 0:p:N:v:0 / 0:p:N:a:0 (mapped all program videos, dropped audio). Fix: for plain copy of a program (Program>0, default maps), map the whole program (-map 0:p:N); the per-output tee select (v:0,a for TS, v:0,a:0 for HLS) trims to one video + audio. Verified: a 2-video program -> output 1 video + 1 audio with audio kept. Also lowers CPU (only one video copied). Transcode and audio-change paths unchanged.
+
+## 1.41 — audio track picker (silent-first-track) 
+- Channel plays but no sound = its first audio track is silent/broken (e.g. the "mp3 0 channels" junk track ordered first). Added Stream.AudioTrack (0=all, N=Nth 1-based) wired into every output select via audSpec(). Editor has an "Audio track" dropdown (All / Track 1..6). Verified a:1 selects the 2nd audio. muxdelay/muxpreload are NOT valid tee-slave options (rejected) — not used.
+- "Slightly slow" over HLS/HTTP-TS in VLC is usually VLC network caching (~1s); HTTP-TS has less latency than HLS.

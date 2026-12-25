@@ -237,7 +237,8 @@ type Stream struct {
 	GPU           GPUChoice     `json:"gpu"`
 	Decoder       string        `json:"decoder,omitempty"` // auto (GPU, falls back to CPU), gpu, cpu
 	VideoMap      string        `json:"video_map"`         // v:best, v:0, v:1
-	AudioMap      string        `json:"audio_map"`         // a, a:0, a:1
+	AudioMap      string        `json:"audio_map"`         // a, a:0, a:1 (advanced)
+	AudioTrack    int           `json:"audio_track"`       // 0 = all audio tracks; 1,2,3 = only that track (fixes a silent first track)
 	SubtitleMap   string        `json:"subtitle_map"`      // s:0?
 	ServiceID     int           `json:"service_id"`
 	ServiceType   string        `json:"service_type"` // digital_tv, digital_radio, hevc_digital_hdtv ...

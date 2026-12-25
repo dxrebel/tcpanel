@@ -681,8 +681,19 @@ func teeSlaves(s model.Stream, nv int, subs bool, audioCodec string, env Env) ([
 	if subs {
 		sub = ",s"
 	}
+	// audSpec: which audio the selects carry. 0 = all (TS) or first (HLS/etc);
+	// 1,2,3 = only that track (1-based), to skip a silent/broken first audio.
+	audSpec := func(all bool) string {
+		if s.AudioTrack > 0 {
+			return fmt.Sprintf("a:%d", s.AudioTrack-1)
+		}
+		if all {
+			return "a"
+		}
+		return "a:0"
+	}
 	sel := func(v int, tsLike bool) string {
-		x := fmt.Sprintf("v:%d,a", v)
+		x := fmt.Sprintf("v:%d,%s", v, audSpec(true))
 		if tsLike {
 			x += sub
 		}
@@ -762,25 +773,25 @@ func teeSlaves(s model.Stream, nv int, subs bool, audioCodec string, env Env) ([
 				out = append(out, fmt.Sprintf("[%s:select=\\'v,a:0\\':master_pl_name=index.m3u8:var_stream_map=\\'%s\\']%s/%%v/index.m3u8",
 					hopt, strings.Join(parts, " "), dir))
 			} else {
-				out = append(out, fmt.Sprintf("[%s:select=\\'v:%d,a:0\\']%s/index.m3u8", hopt, single, dir))
+				out = append(out, fmt.Sprintf("[%s:select=\\'v:%d,%s\\']%s/index.m3u8", hopt, single, audSpec(false), dir))
 			}
 		case model.OutDASH:
-			dsel := fmt.Sprintf("v:%d,a:0", single)
+			dsel := fmt.Sprintf("v:%d,%s", single, audSpec(false))
 			if v < 0 {
 				dsel = "v,a:0"
 			}
 			out = append(out, fmt.Sprintf("[f=dash:onfail=ignore:select=\\'%s\\':seg_duration=%d:window_size=%d:extra_window_size=3:remove_at_exit=1:adaptation_sets=\\'id=0,streams=v id=1,streams=a\\']%s/dash/manifest.mpd",
 				dsel, secs(o.Seconds, 2), secs(o.List, 5), base))
 		case model.OutMSS:
-			msel := fmt.Sprintf("v:%d,a:0", single)
+			msel := fmt.Sprintf("v:%d,%s", single, audSpec(false))
 			if v < 0 {
 				msel = "v,a:0"
 			}
 			out = append(out, fmt.Sprintf("[f=smoothstreaming:onfail=ignore:select=\\'%s\\':window_size=5:remove_at_exit=1]%s/mss", msel, base))
 		case model.OutRTMP:
-			out = append(out, fmt.Sprintf("[f=flv:onfail=ignore:select=\\'v:%d,a:0\\']%s", single, o.URL))
+			out = append(out, fmt.Sprintf("[f=flv:onfail=ignore:select=\\'v:%d,%s\\']%s", single, audSpec(false), o.URL))
 		case model.OutRTSP:
-			out = append(out, fmt.Sprintf("[f=rtsp:onfail=ignore:rtsp_transport=tcp:select=\\'v:%d,a:0\\']%s", single, o.URL))
+			out = append(out, fmt.Sprintf("[f=rtsp:onfail=ignore:rtsp_transport=tcp:select=\\'v:%d,%s\\']%s", single, audSpec(false), o.URL))
 		case model.OutIcecast:
 			f := "mp3"
 			if strings.Contains(audioCodec, "aac") {
@@ -788,7 +799,7 @@ func teeSlaves(s model.Stream, nv int, subs bool, audioCodec string, env Env) ([
 			} else if audioCodec != "libmp3lame" && audioCodec != "mp3" {
 				return nil, errors.New("icecast/SHOUTcast needs AAC or MP3 audio in the profile")
 			}
-			out = append(out, fmt.Sprintf("[f=%s:onfail=ignore:select=\\'a:0\\']%s", f, o.URL))
+			out = append(out, fmt.Sprintf("[f=%s:onfail=ignore:select=\\'%s\\']%s", f, audSpec(false), o.URL))
 		case model.OutJPEG:
 			// handled outside the tee
 		default:
