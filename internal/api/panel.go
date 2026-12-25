@@ -793,10 +793,12 @@ type splitReq struct {
 	Profile  int    `json:"profile_id"` // for transcode
 	GPU      string `json:"gpu"`
 	Programs []struct {
-		Program int    `json:"program"`
-		Name    string `json:"name"`
-		Output  string `json:"output"` // udp, http_ts, hls, http_ts+hls (default: http_ts)
-		Force   bool   `json:"force"`  // add even if this channel is already in the panel
+		Program   int    `json:"program"`
+		Name      string `json:"name"`
+		Output    string `json:"output"`     // udp, http_ts, hls, http_ts+hls (default: http_ts)
+		Force     bool   `json:"force"`      // add even if this channel is already in the panel
+		VideoPID  int    `json:"video_pid"`  // from the scan: this program's video PID
+		AudioPIDs []int  `json:"audio_pids"` // from the scan: this program's audio PIDs
 	} `json:"programs"`
 	Start bool `json:"start"`
 }
@@ -890,7 +892,7 @@ func (s *Server) split(w http.ResponseWriter, r *http.Request) {
 			name = fmt.Sprintf("Program %d", p.Program)
 		}
 		st := model.Stream{Name: q.Prefix + name, Enabled: true, Sources: []string{normalizeSource(q.URL)},
-			InputNIC: q.InputNIC, Program: p.Program, GPU: model.GPUChoice(q.GPU),
+			InputNIC: q.InputNIC, Program: p.Program, VideoPID: p.VideoPID, AudioPIDs: p.AudioPIDs, GPU: model.GPUChoice(q.GPU),
 			ServiceID: p.Program, ServiceName: name,
 			Outputs: outs}
 		if outKind == "udp" {

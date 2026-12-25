@@ -87,6 +87,25 @@ func hlsFlags(modern bool, extra string) string {
 	return f
 }
 
+// chosenAudioPID returns the audio PID to carry: the AudioTrack-th (1-based)
+// audio of the program, or the first.
+func chosenAudioPID(s model.Stream) int {
+	if len(s.AudioPIDs) == 0 {
+		return 0
+	}
+	i := s.AudioTrack - 1
+	if i < 0 || i >= len(s.AudioPIDs) {
+		i = 0
+	}
+	return s.AudioPIDs[i]
+}
+
+// copyByPID reports whether this stream is copied by PID (one video + one
+// audio already selected at -map), so the tee selects must not re-filter audio.
+func copyByPID(s model.Stream) bool {
+	return s.Mode == model.ModeCopy && s.VideoMap == "" && s.AudioMap == "" && s.SubtitleMap == "" && s.VideoPID > 0
+}
+
 // Build makes the FFmpeg arguments. sourceIdx picks URL #1, #2 ... (failover).
 func Build(s model.Stream, p model.Profile, gpu int, sourceIdx int, env Env) (*Plan, error) {
 	if err := validate(s, p); err != nil {
@@ -212,14 +231,22 @@ func Build(s model.Stream, p model.Profile, gpu int, sourceIdx int, env Env) (*P
 	// per-type program specifier (it mapped every video of the program and
 	// dropped the audio -> "2 videos, no audio"); 0:p:N works everywhere and
 	// the per-output tee select trims it to one video + audio.
-	wholeCopy := !transcode && mode == model.ModeCopy && s.Program > 0 &&
-		s.VideoMap == "" && s.AudioMap == "" && s.SubtitleMap == ""
+	defaultMaps := s.VideoMap == "" && s.AudioMap == "" && s.SubtitleMap == ""
+	byPID := !transcode && mode == model.ModeCopy && defaultMaps && s.VideoPID > 0
+	wholeCopy := !transcode && mode == model.ModeCopy && s.Program > 0 && defaultMaps && !byPID
 	switch {
 	case transcode:
 		for _, l := range vLabels {
 			a = append(a, "-map", l)
 		}
 		a = append(a, "-map", aSel+optional(aSel))
+	case byPID:
+		// map exactly one video + the chosen audio by their PID (works on every
+		// ffmpeg; avoids extra video PIDs that caused 2x speed and A/V drift)
+		a = append(a, "-map", fmt.Sprintf("0:#0x%x", s.VideoPID))
+		if ap := chosenAudioPID(s); ap > 0 {
+			a = append(a, "-map", fmt.Sprintf("0:#0x%x?", ap))
+		}
 	case wholeCopy:
 		a = append(a, "-map", fmt.Sprintf("0:p:%d", s.Program))
 	default:
@@ -684,7 +711,7 @@ func teeSlaves(s model.Stream, nv int, subs bool, audioCodec string, env Env) ([
 	// audSpec: which audio the selects carry. 0 = all (TS) or first (HLS/etc);
 	// 1,2,3 = only that track (1-based), to skip a silent/broken first audio.
 	audSpec := func(all bool) string {
-		if s.AudioTrack > 0 {
+		if s.AudioTrack > 0 && !copyByPID(s) {
 			return fmt.Sprintf("a:%d", s.AudioTrack-1)
 		}
 		if all {

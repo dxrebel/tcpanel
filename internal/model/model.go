@@ -238,22 +238,28 @@ type Stream struct {
 	Decoder       string        `json:"decoder,omitempty"` // auto (GPU, falls back to CPU), gpu, cpu
 	VideoMap      string        `json:"video_map"`         // v:best, v:0, v:1
 	AudioMap      string        `json:"audio_map"`         // a, a:0, a:1 (advanced)
-	AudioTrack    int           `json:"audio_track"`       // 0 = all audio tracks; 1,2,3 = only that track (fixes a silent first track)
-	SubtitleMap   string        `json:"subtitle_map"`      // s:0?
-	ServiceID     int           `json:"service_id"`
-	ServiceType   string        `json:"service_type"` // digital_tv, digital_radio, hevc_digital_hdtv ...
-	ServiceName   string        `json:"service_name"`
-	Provider      string        `json:"service_provider"`
-	PMTStartPID   int           `json:"pmt_start_pid"`
-	StartPID      int           `json:"start_pid"`
-	ColorRange    string        `json:"color_range"`
-	ColorSpace    string        `json:"color_space"`
-	ColorPrim     string        `json:"color_primaries"`
-	ColorTRC      string        `json:"color_trc"`
-	Limits        Limits        `json:"limits"`
-	EPGChannelID  string        `json:"epg_channel_id"`
-	Logo          string        `json:"logo"`
-	OfflineVideo  string        `json:"offline_video"`
-	Outputs       []Output      `json:"outputs"`
-	Enabled       bool          `json:"enabled"`
+	AudioTrack    int           `json:"audio_track"`       // 0 = all/first; 1,2,3 = that audio track (1-based)
+	// Resolved from the scan: the exact PIDs of this program. When VideoPID is
+	// set, copy maps by PID (0:#0xPID) so it carries exactly one video + one
+	// audio (some programs have 2 video PIDs, which made copy run at 2x and
+	// break A/V timing). AudioPIDs is every audio PID, in PMT order.
+	VideoPID     int      `json:"video_pid"`
+	AudioPIDs    []int    `json:"audio_pids"`
+	SubtitleMap  string   `json:"subtitle_map"` // s:0?
+	ServiceID    int      `json:"service_id"`
+	ServiceType  string   `json:"service_type"` // digital_tv, digital_radio, hevc_digital_hdtv ...
+	ServiceName  string   `json:"service_name"`
+	Provider     string   `json:"service_provider"`
+	PMTStartPID  int      `json:"pmt_start_pid"`
+	StartPID     int      `json:"start_pid"`
+	ColorRange   string   `json:"color_range"`
+	ColorSpace   string   `json:"color_space"`
+	ColorPrim    string   `json:"color_primaries"`
+	ColorTRC     string   `json:"color_trc"`
+	Limits       Limits   `json:"limits"`
+	EPGChannelID string   `json:"epg_channel_id"`
+	Logo         string   `json:"logo"`
+	OfflineVideo string   `json:"offline_video"`
+	Outputs      []Output `json:"outputs"`
+	Enabled      bool     `json:"enabled"`
 }

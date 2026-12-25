@@ -976,7 +976,9 @@ async function pageSplit(params) {
     stopCount(); scanning = false; drawSaved(); drawTop(); if (res) drawList();
   }
   async function create() {
-    const progs = res.programs.filter((p) => sel.has(p.program)).map((p) => ({program: p.program, name: nameOf(p).trim(), output: outOf(p), force: !!existing(p)}));
+    const progs = res.programs.filter((p) => sel.has(p.program)).map((p) => ({program: p.program, name: nameOf(p).trim(), output: outOf(p), force: !!existing(p),
+      video_pid: (p.pmt && p.pmt.video && p.pmt.video[0] && p.pmt.video[0].pid) || 0,
+      audio_pids: (p.pmt && p.pmt.audio || []).map((e) => e.pid)}));
     try {
       const r = await post("/api/split", {url: st.url, input_nic: st.nic, mode: st.mode, prefix: st.prefix, first_output: st.first, step: st.step, output_nic: st.outNic, profile_id: st.profile, gpu: st.gpu, programs: progs, start: st.start});
       const sk = (r.skipped || []).length;
@@ -1406,7 +1408,9 @@ async function pageDVBScan(id) {
     clearInterval(poll); stopCount(); scanning = false; scanBtn.disabled = false; await pollSig(); drawSig(); drawOut(); drawList();
   }
   async function add() {
-    const progs = res.programs.filter((p) => sel.has(p.program)).map((p) => ({program: p.program, name: nameOf(p).trim(), output: outOf(p), force: !!existing(p)}));
+    const progs = res.programs.filter((p) => sel.has(p.program)).map((p) => ({program: p.program, name: nameOf(p).trim(), output: outOf(p), force: !!existing(p),
+      video_pid: (p.pmt && p.pmt.video && p.pmt.video[0] && p.pmt.video[0].pid) || 0,
+      audio_pids: (p.pmt && p.pmt.audio || []).map((e) => e.pid)}));
     try { const r = await post("/api/split", {url, mode: "copy", prefix: stt.prefix, first_output: stt.first, step: stt.step, output_nic: stt.outNic, programs: progs, start: stt.start});
       toast(`${r.created.length} channels added`); location.hash = "#/streams";
     } catch (e) { toast(e.message, true); }

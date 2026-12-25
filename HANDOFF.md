@@ -236,3 +236,8 @@ Look: dark theme, green accent (#4ade80), Inter + Space Grotesk fonts, large tou
 ## 1.41 — audio track picker (silent-first-track) 
 - Channel plays but no sound = its first audio track is silent/broken (e.g. the "mp3 0 channels" junk track ordered first). Added Stream.AudioTrack (0=all, N=Nth 1-based) wired into every output select via audSpec(). Editor has an "Audio track" dropdown (All / Track 1..6). Verified a:1 selects the 2nd audio. muxdelay/muxpreload are NOT valid tee-slave options (rejected) — not used.
 - "Slightly slow" over HLS/HTTP-TS in VLC is usually VLC network caching (~1s); HTTP-TS has less latency than HLS.
+
+## 1.42 — copy by PID (fixes 2x speed / A/V drift / audio on 2-video programs)
+- Root cause of 2x speed + slow/no-audio: some programs (e.g. ARYZindagi 5001) have TWO video PIDs. Whole-program copy (1.40) mapped both; ffmpeg processed 2 videos -> speed ~2x and broken A/V timing; tee select then dropped audio in some cases.
+- Fix: scan stores each program's VideoPID + AudioPIDs (model.Stream, sent by split/DVB-scan UI). Copy now maps by PID: 0:#0x<video> + 0:#0x<chosen audio> -> exactly one video + one audio, works on every ffmpeg. AudioTrack picks which audio PID (chosenAudioPID); audSpec stops re-filtering when byPID. Fallback (no stored PID) still uses whole-program.
+- Existing channels have no stored PIDs -> delete and re-add via Split scan to get the fix.
