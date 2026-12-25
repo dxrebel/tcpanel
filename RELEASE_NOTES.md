@@ -1,1 +1,1 @@
-Fix: copying one channel from a multi-program UDP stream gave two videos and no audio on some servers. It now carries one video and its audio correctly, and uses less CPU.
+New per-channel Audio track option: if a channel plays with no sound, pick Track 2/3 to use a different audio track.
