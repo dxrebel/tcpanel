@@ -222,3 +222,7 @@ Look: dark theme, green accent (#4ade80), Inter + Space Grotesk fonts, large tou
 
 ## 1.37 — fix old ffmpeg: -stats_period only on FFmpeg >= 4.3
 - Second server had a distro ffmpeg (<4.3) -> "Unrecognized option 'stats_period'" -> every channel restart-looped. caps.go detects version; Env.StatsPeriod gates the "-stats_period 5" flag; supervisor sets it from Probe. Older ffmpeg now works for copy/CPU.
+
+## 1.38 — installer upgrade-in-place
+- Re-running install.sh on an existing install now detects it and offers "Upgrade in place": keeps settings.json (port, login), config, logos; only swaps the binary + units (preserving the -ffmpeg path from the old service) and restarts. No re-asking port/user/pass; no "port 8899 used by tcpanel-agent" rejection. Decline -> fresh setup, and the service is stopped first so the port frees.
+- Panel self-update (Updates page) already preserved config; this covers the manual re-install path too.

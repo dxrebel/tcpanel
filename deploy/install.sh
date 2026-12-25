@@ -29,6 +29,41 @@ else
   warn "Agent binary is NOT static; it may not run on a different Ubuntu version than it was built on"
 fi
 
+# ---------- upgrade in place (keep old port / user / password / config) ----------
+if [ -f /var/lib/tcpanel/settings.json ] && [ -f /etc/systemd/system/tcpanel-agent.service ]; then
+  echo; say "An existing tcpanel install was found."
+  read -rp "Upgrade in place and KEEP the current port, login and config? Y/n: " UPG
+  if [[ ! "${UPG,,}" == n* ]]; then
+    # keep the ffmpeg path the running service already uses; else detect
+    OLDFF=$(grep -oP '\-ffmpeg \K[^ ]+' /etc/systemd/system/tcpanel-agent.service || true)
+    OLDFP=$(grep -oP '\-ffprobe \K[^ ]+' /etc/systemd/system/tcpanel-agent.service || true)
+    if [ -n "$OLDFF" ]; then FFMPEG_BIN="$OLDFF"; FFPROBE_BIN="${OLDFP:-$(command -v ffprobe)}"
+    elif [ -x /opt/tcpanel/ffmpeg/bin/ffmpeg ]; then FFMPEG_BIN=/opt/tcpanel/ffmpeg/bin/ffmpeg; FFPROBE_BIN=/opt/tcpanel/ffmpeg/bin/ffprobe
+    else FFMPEG_BIN=$(command -v ffmpeg); FFPROBE_BIN=$(command -v ffprobe); fi
+    say "Keeping config; FFmpeg: ${FFMPEG_BIN:-system}"
+    install -m 755 tcpanel-agent /usr/local/bin/tcpanel-agent
+    install -m 644 99-tcpanel.conf /etc/sysctl.d/99-tcpanel.conf; sysctl -q -p /etc/sysctl.d/99-tcpanel.conf || true
+    if [ -n "$FFMPEG_BIN" ]; then
+      sed "s#^ExecStart=.*#ExecStart=/usr/local/bin/tcpanel-agent run -config /var/lib/tcpanel/config.json -seed /etc/tcpanel/config.json -settings /var/lib/tcpanel/settings.json -ffmpeg $FFMPEG_BIN -ffprobe $FFPROBE_BIN#" tcpanel-agent.service > /etc/systemd/system/tcpanel-agent.service
+    else
+      install -m 644 tcpanel-agent.service /etc/systemd/system/tcpanel-agent.service
+    fi
+    chmod 644 /etc/systemd/system/tcpanel-agent.service
+    for u in tcpanel-netguard.service tcpanel-netguard.path tcpanel-remote.service tcpanel-remote.path; do install -m 644 "$u" /etc/systemd/system/"$u"; done
+    systemctl daemon-reload
+    systemctl restart tcpanel-agent
+    sleep 2
+    systemctl is-active --quiet tcpanel-agent || { journalctl -u tcpanel-agent -n 30 --no-pager; die "service did not start after upgrade"; }
+    V=$(/usr/local/bin/tcpanel-agent version 2>/dev/null)
+    PORT=$(grep -oP '"panel_listen"\s*:\s*"[^"]*:\K[0-9]+' /var/lib/tcpanel/settings.json | head -1)
+    say "Upgraded to $V. Port, login and config kept (panel port ${PORT:-unchanged})."
+    echo "   Updates: $( [ -f /etc/tcpanel/update.env ] && echo 'already set up (use the panel Updates page)' || echo 'run sudo tcpanel-agent remote-setup' )"
+    exit 0
+  fi
+  warn "Doing a fresh setup. The service will be stopped so its port frees up."
+  systemctl stop tcpanel-agent 2>/dev/null || true
+fi
+
 # ---------- GPUs ----------
 if command -v nvidia-smi >/dev/null; then
   say "GPUs (driver $(nvidia-smi --query-gpu=driver_version --format=csv,noheader | head -1)):"
