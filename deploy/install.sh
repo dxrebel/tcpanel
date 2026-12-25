@@ -151,6 +151,25 @@ systemctl enable --now tcpanel-agent
 sleep 2
 systemctl is-active --quiet tcpanel-agent || { journalctl -u tcpanel-agent -n 30 --no-pager; die "service did not start"; }
 
+# ---------- updates from GitHub (so the panel's Update button works) ----------
+if [ -f /etc/tcpanel/update.env ]; then
+  say "Auto-updates already set up."
+else
+  echo; say "Auto-updates: the panel can pull new releases from your private GitHub repo."
+  read -rp "Set this up now? (needs the repo and a read-only token) Y/n: " U
+  if [[ ! "${U,,}" == n* ]]; then
+    read -rp "GitHub repo [${TCPANEL_REPO:-dxrebel/tcpanel}]: " REPO; REPO=${REPO:-${TCPANEL_REPO:-dxrebel/tcpanel}}
+    # remote-setup asks for the token on its own (hidden); it never appears on screen or in this script
+    if /usr/local/bin/tcpanel-agent remote-setup -repo "$REPO"; then
+      say "Updates set up. The panel's Updates page will now show new releases."
+    else
+      warn "Updates setup did not finish. You can run it later: sudo tcpanel-agent remote-setup"
+    fi
+  else
+    warn "Skipped. Later: sudo tcpanel-agent remote-setup"
+  fi
+fi
+
 SHOW_IP=$BIND; [ "$SHOW_IP" = 0.0.0.0 ] && SHOW_IP=$(ip -4 route get 1.1.1.1 2>/dev/null | grep -oP 'src \K[0-9.]+' || hostname -I | awk '{print $1}')
 echo
 say "Done. Open:  http://$SHOW_IP:$PANEL_PORT/   user: $PUSER"
