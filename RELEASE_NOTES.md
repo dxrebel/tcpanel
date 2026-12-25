@@ -1,1 +1,1 @@
-Installer: on a server without the NVENC FFmpeg build, you can use the system ffmpeg for a copy/CPU test instead of waiting for the 15-20 min build.
+One static binary now runs on Ubuntu 18, 20, 22 and 24. The installer detects the Ubuntu version and uses system ffmpeg on any version (NVENC build is for 20.04).
