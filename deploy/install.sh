@@ -73,11 +73,27 @@ while true; do
 done
 
 # ---------- FFmpeg ----------
-if [ ! -x /opt/tcpanel/ffmpeg/bin/ffmpeg ]; then
-  read -rp "Our own FFmpeg (NVENC + CUDA filters) is not built yet. Build now (15-20 min)? Y/n: " B
-  if [[ ! "${B,,}" == n* ]]; then ./build-ffmpeg-ubuntu20.sh; else warn "skipped: channels will not start until FFmpeg is built"; fi
+# The panel needs an ffmpeg. For GPU transcode you want our NVENC+CUDA build;
+# for a copy / CPU test (reading UDP and passing it through) the system ffmpeg
+# is enough, so a test server does not have to wait 15-20 min for the build.
+FFMPEG_BIN=""; FFPROBE_BIN=""
+if [ -x /opt/tcpanel/ffmpeg/bin/ffmpeg ]; then
+  FFMPEG_BIN=/opt/tcpanel/ffmpeg/bin/ffmpeg; FFPROBE_BIN=/opt/tcpanel/ffmpeg/bin/ffprobe
+  say "FFmpeg found: $FFMPEG_BIN (NVENC build)"
 else
-  say "FFmpeg found: /opt/tcpanel/ffmpeg/bin/ffmpeg"
+  echo; warn "Our NVENC FFmpeg is not built on this server."
+  echo "   1) Build it now (15-20 min) - needed for GPU transcode"
+  echo "   2) Use the system ffmpeg - fine for copy / CPU test (no GPU transcode)"
+  read -rp "Choose [2]: " FM; FM=${FM:-2}
+  if [ "$FM" = 1 ]; then
+    ./build-ffmpeg-ubuntu20.sh
+    FFMPEG_BIN=/opt/tcpanel/ffmpeg/bin/ffmpeg; FFPROBE_BIN=/opt/tcpanel/ffmpeg/bin/ffprobe
+  else
+    command -v ffmpeg >/dev/null || { say "Installing system ffmpeg"; apt-get update -qq && apt-get install -y ffmpeg; }
+    FFMPEG_BIN=$(command -v ffmpeg); FFPROBE_BIN=$(command -v ffprobe)
+    [ -n "$FFMPEG_BIN" ] || die "ffmpeg not found and could not be installed"
+    warn "Using system ffmpeg ($FFMPEG_BIN): copy and CPU work; GPU transcode will not."
+  fi
 fi
 
 # ---------- install ----------
@@ -90,7 +106,8 @@ install -m 755 tcpanel-agent /usr/local/bin/tcpanel-agent
 [ -f /etc/tcpanel/config.json ] || install -m 640 -o root -g tcpanel config.json /etc/tcpanel/config.json
 install -m 644 99-tcpanel.conf /etc/sysctl.d/99-tcpanel.conf
 sysctl -q -p /etc/sysctl.d/99-tcpanel.conf || warn "some network settings could not be applied (see above)"
-install -m 644 tcpanel-agent.service /etc/systemd/system/tcpanel-agent.service
+sed "s#^ExecStart=.*#& -ffmpeg $FFMPEG_BIN -ffprobe $FFPROBE_BIN#" tcpanel-agent.service > /etc/systemd/system/tcpanel-agent.service
+chmod 644 /etc/systemd/system/tcpanel-agent.service
 install -m 644 tcpanel-netguard.service /etc/systemd/system/tcpanel-netguard.service
 install -m 644 tcpanel-netguard.path /etc/systemd/system/tcpanel-netguard.path
 install -m 644 tcpanel-remote.service /etc/systemd/system/tcpanel-remote.service
